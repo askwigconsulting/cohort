@@ -1,11 +1,11 @@
 ---
-name: plan
+name: breakdown
 kind: command
 scope: global
 description: Break work into small verifiable tasks with acceptance criteria and dependency ordering
 targets:
 - claude
-invocation: plan
+invocation: breakdown
 dry_run: true
 ---
 Invoke the agent-skills:planning-and-task-breakdown skill.

@@ -19,6 +19,17 @@ While Cohort is pre-1.0, a minor bump may include breaking changes.
   statement comes first. REA itself stays optional and user-installed — Cohort does not bundle
   or fetch it. See `docs/reverse-engineering.md`.
 
+### Changed
+- **Three commands renamed because their names replaced Claude Code built-ins.** `/plan` is now
+  `/breakdown`, `/goal` is now `/deliver` and `/feedback` is now `/rate`. There are no aliases
+  for the old names, which now reach the built-ins. The `cohort feedback` CLI command is
+  unchanged. A test now fails if a canonical command or skill takes a built-in name.
+
+### Removed
+- **`/ship` and `/code-review`.** Claude Code refuses to load a custom `/ship`, and Cohort's
+  `/code-review` replaced the bundled review. The `code-reviewer` agent still gives the
+  five-axis review. The three-persona go/no-go with a rollback plan has no replacement.
+
 ### Security
 - **An explicit project context can no longer override a repo's own egress opt-out
   (#229).** A non-empty `project_context_text` used to replace `.cohort/project_context.md`,

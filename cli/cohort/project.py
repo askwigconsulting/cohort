@@ -46,7 +46,7 @@ COHORT_TOML_CONTENT = (
     "# context is never lost silently; set false to opt this repo out.\n"
     "auto_capture = true\n"
     "\n"
-    "# Opt-in: let /plan add filed issues to a GitHub Projects (v2) board once\n"
+    "# Opt-in: let /breakdown add filed issues to a GitHub Projects (v2) board once\n"
     "# it has created them. project_number must be an integer; project_owner\n"
     "# must be a GitHub user/org login. Absent, or either value invalid, means\n"
     "# the board add is skipped (issues are still filed).\n"

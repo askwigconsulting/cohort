@@ -243,14 +243,14 @@ def test_interview_commands_compile_into_claude(home, source):
 
 
 def test_daily_loop_commands_compile_into_claude(home, source):
-    # /feedback and /snapshot: the IDE is the primary surface for the daily loop
+    # /rate and /snapshot: the IDE is the primary surface for the daily loop
     proc = run_cli("recompile", "--ide", "claude", "--source", str(source), home=home)
     assert proc.returncode == 0
-    for command in ("feedback", "snapshot"):
+    for command, cli_command in (("rate", "feedback"), ("snapshot", "snapshot")):
         placed = home / ".claude" / "commands" / f"{command}.md"
         assert placed.exists(), command
         text = placed.read_text(encoding="utf-8")
-        assert f"cohort {command}" in text  # wraps the CLI, adds no new write path
+        assert f"cohort {cli_command}" in text  # wraps the CLI, adds no new write path
 
 
 def test_interview_commands_survive_roster_subset(home, source):

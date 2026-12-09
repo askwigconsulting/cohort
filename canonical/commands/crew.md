@@ -14,7 +14,7 @@ dry_run: true
 ---
 The standard development protocol, widened across vendors: the **coordinating session
 researches, plans, and signs off; tiered subagents implement**. `/crew` wraps the existing
-loops — it uses `/plan`'s decomposition discipline for phase 2 and `/build`'s
+loops — it uses `/breakdown`'s decomposition discipline for phase 2 and `/build`'s
 implement–test–verify–commit discipline inside each worker — and adds the model-routing
 and signoff layer on top, routing each task to the cheapest capable model **from any
 vendor** (the same token-optimization reason `/scout` reviews across vendors; `/crew` is
@@ -87,7 +87,7 @@ Before any decomposition, the coordinator builds its own picture:
 
 ## 2. Plan — decompose into routable tasks
 
-Break the work into tasks the way `/plan` does, with two extra fields per task:
+Break the work into tasks the way `/breakdown` does, with two extra fields per task:
 
 - **Acceptance criteria** — observable outcomes the signoff step will verify.
 - **File footprint** — which files the task touches. Tasks with overlapping
@@ -204,5 +204,5 @@ never presented as done.
 ## 6. Close the loop
 
 End by offering `cohort snapshot` (capture the decomposition, routing choices, and
-outcomes into project context) and `/feedback` on the routing — did the tier
+outcomes into project context) and `/rate` on the routing — did the tier
 assignments hold up? That signal tunes future routing.

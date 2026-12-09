@@ -39,8 +39,8 @@ _TIER_LIST = " | ".join(engine_tiers())
 # Any canonical command/skill NOT named here is appended to a "More" section.
 _SECTIONS: list[tuple[str, list[tuple]]] = [
     ("Build & ship · daily", [
-        ("cmd", "plan"), ("cmd", "build"), ("cmd", "test"), ("cmd", "goal"),
-        ("cmd", "code-review"), ("cmd", "code-simplify"), ("cmd", "spec"), ("cmd", "ship"),
+        ("cmd", "breakdown"), ("cmd", "build"), ("cmd", "test"), ("cmd", "deliver"),
+        ("cmd", "code-simplify"), ("cmd", "spec"),
     ]),
     ("Multi-vendor · orchestrate & review", [
         ("cmd", "crew"), ("cmd", "scout"), ("cmd", "ratchet"),
@@ -69,7 +69,7 @@ _SECTIONS: list[tuple[str, list[tuple]]] = [
         ("cli", "my-office sync", "Sync your personal layer to/from a git remote."),
         ("cli", "my-office review·approve", "Review & approve quarantined pulled artifacts."),
         ("cli", "office review·approve", "Review & approve office-layer quarantine."),
-        ("cmd", "snapshot"), ("cmd", "feedback"),
+        ("cmd", "snapshot"), ("cmd", "rate"),
         ("cli", "distill", "Compound recent sessions + feedback into project memory."),
     ]),
     ("Skills · auto-fire when relevant", [

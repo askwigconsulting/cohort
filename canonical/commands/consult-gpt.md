@@ -120,5 +120,5 @@ consequential.
 ## 5. Close
 
 Note in the session (and in `cohort snapshot`, if taken) that a cross-model consult
-happened and what it changed. If the consult was useless or misleading, `/feedback` it —
+happened and what it changed. If the consult was useless or misleading, `/rate` it —
 routing hard tasks to a second model is only worth keeping if the signal is real.

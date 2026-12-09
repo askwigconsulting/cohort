@@ -1,10 +1,10 @@
 ---
-name: feedback
+name: rate
 kind: command
 scope: global
 description: Rate an office agent or command from inside the IDE (fuels the improvement loop).
 targets: [claude, cursor]
-invocation: feedback
+invocation: rate
 args:
   - name: rating
     required: false

@@ -41,9 +41,9 @@ compliance rather than one generic answer.
 
 | Command | What it does |
 |---|---|
-| `/plan` | breaks work into ordered, verifiable tasks |
+| `/breakdown` | breaks work into ordered, verifiable tasks |
 | `/build` | implements a task, tests it, commits |
-| `/goal <issue>` | drives a GitHub issue to a draft PR, with an independent judge checking each acceptance criterion |
+| `/deliver <issue>` | drives a GitHub issue to a draft PR, with an independent judge checking each acceptance criterion |
 | `/crew` | fans a large job across model tiers, cheapest capable model per task |
 | `/scout`, `/consult-gpt`, `/consult-grok` | bring a *second vendor's* model in to argue with the first |
 | `/audit`, `/brainstorm` | recurring adversarial sweeps that remember what they already covered |
@@ -154,7 +154,7 @@ keep it to a couple of minutes:
 1. **Meet the office.** In the IDE, ask something that spans functions — *"we're about to
    store customer emails in a new table; what should I worry about?"* ChiefOfStaff routes it
    and the specialists answer. This is the fastest way to understand what they now have.
-2. **Try one real command — if `--ide claude` (or `cursor`).** `/plan` on something they
+2. **Try one real command — if `--ide claude` (or `cursor`).** `/breakdown` on something they
    actually intend to build. It produces ordered tasks with acceptance criteria, and nothing
    is written until they say so. Codex and Copilot receive the advisory office and one skill,
    not the commands — there is no slash command to try there; skip to step 4 instead.

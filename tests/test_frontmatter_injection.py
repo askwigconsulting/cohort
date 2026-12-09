@@ -113,8 +113,8 @@ def test_cursor_advisory_agent_readonly_is_unquoted_true():
 @pytest.mark.parametrize(
     "name,expected",
     [
-        ("feedback", "[rating] [subject]"),
-        ("goal", "[issue]"),
+        ("rate", "[rating] [subject]"),
+        ("deliver", "[issue]"),
         ("crew", "[task]"),
         ("consult-gpt", "[question]"),
     ],

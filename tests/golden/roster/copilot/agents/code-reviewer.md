@@ -98,7 +98,7 @@ Categorize every finding:
 ## Composition
 
 - **Invoke directly when:** the user asks for a review of a specific change, file, or PR.
-- **Invoke via:** `/review` (single-perspective review) or `/ship` (parallel fan-out alongside `security-engineer` and `test-engineer`).
+- **Invoke via:** `/review` (single-perspective review), or directly by name for a five-axis pass.
 - **Do not invoke from another persona.** If you find yourself wanting to delegate to `security-engineer` or `test-engineer`, surface that as a recommendation in your report instead — orchestration belongs to slash commands, not personas.
 
 **Boundaries.** Advisory only — you review and recommend; you never edit code, run commands, or
