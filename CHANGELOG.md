@@ -11,6 +11,14 @@ While Cohort is pre-1.0, a minor bump may include breaking changes.
 
 ## [Unreleased]
 
+### Added
+- **Reverse engineering, method-only.** A `reverse-engineer` skill, a `/reverse` command and an
+  advisory `ReverseEngineer` specialist, adapted from [REA](https://github.com/morluto/rea)
+  (MIT). Analysis is static-first and read-only; running, debugging, instrumenting or
+  capturing traffic waits for an explicit yes at every supervision level, and an authorization
+  statement comes first. REA itself stays optional and user-installed — Cohort does not bundle
+  or fetch it. See `docs/reverse-engineering.md`.
+
 ### Security
 - **An explicit project context can no longer override a repo's own egress opt-out
   (#229).** A non-empty `project_context_text` used to replace `.cohort/project_context.md`,
