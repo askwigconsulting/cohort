@@ -4,7 +4,7 @@ argument-hint: '[issue]'
 ---
 
 The issue-driven **outer** loop. `/build` stays the plan-driven inner loop
-(implement–test–verify–commit); `/goal` wraps it: read an issue's acceptance criteria,
+(implement–test–verify–commit); `/deliver` wraps it: read an issue's acceptance criteria,
 implement on a branch, then run an **independent judge pass** that verifies each criterion
 and emits a `#140` verdict block. On FAIL the failing verdicts feed the next round, up to
 three. It ends by opening a **draft** PR — the human gate is PR review, unchanged.
@@ -114,5 +114,5 @@ report what was built and the final verdict, and print the exact next steps the 
 End every run by reporting **rounds used** and the **final verdict**, then offer two follow-ups:
 
 - `cohort snapshot` — capture rounds used, final verdict, and key decisions into project context.
-- `/feedback` on the **judge** — was its verdict trustworthy? This is the signal the improvement
+- `/rate` on the **judge** — was its verdict trustworthy? This is the signal the improvement
   loop needs.

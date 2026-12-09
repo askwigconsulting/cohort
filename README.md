@@ -278,13 +278,13 @@ proceed; `dashboard` and the read-only commands (`status`, `validate`, `lint`, `
 `review`s) ignore it. Installs/compiles are idempotent and reversible. `cohort --version` prints the
 release; `cohort status` exits 1 when it printed a `!` diagnostic (`--json` carries `ok`).
 
-Daily life happens in the IDE — `/feedback`, `/snapshot`, and `/update` wrap the same human-gated
-commands; the `cohort` CLI is the plumbing and scripting layer; the dashboard is a viewer. `/plan`
+Daily life happens in the IDE — `/rate`, `/snapshot`, and `/update` wrap the same human-gated
+commands; the `cohort` CLI is the plumbing and scripting layer; the dashboard is a viewer. `/breakdown`
 can end with an opt-in offer to file its decomposed tasks as GitHub issues — nothing is created
 without an explicit confirmation naming the target repo, and a `[tracker]` table in
 `.cohort/cohort.toml` (`project_owner`, `project_number`) optionally adds them to a project board.
-The dev-workflow commands live here too: `/plan` · `/spec` · `/build` (the inner
-implement–test–verify loop) · `/test` · `/code-review` · `/ship`, and `/goal <issue>` — the issue-driven
+The dev-workflow commands live here too: `/breakdown` · `/spec` · `/build` (the inner
+implement–test–verify loop) · `/test`, and `/deliver <issue>` — the issue-driven
 outer loop that builds on a branch, has an independent judge verify each acceptance criterion
 (max 3 rounds), and ends at a **draft** PR a human reviews. `/crew` is the fan-out loop for
 larger work: a coordinator-tier session (Fable preferred, Opus a full coordinator too — never
