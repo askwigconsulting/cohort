@@ -119,11 +119,18 @@ def _update_table_value(text: str, key: str) -> Optional[str]:
     (``"require_signed" = true``), which is valid TOML and must not be read as
     absent. A line inside ``[update]`` the scanner cannot parse (no ``=``) is
     warned about on stderr rather than silently skipped, so a typo in a
-    security-relevant table doesn't fail open without a trace."""
+    security-relevant table doesn't fail open without a trace. The continuation
+    lines of a multi-line array (``signed_by = [`` / ``"a",`` / ``]``) have no ``=``
+    but are valid, so they are skipped quietly; :func:`_update_array_text` reads
+    their elements."""
     in_update = False
+    in_array = False
     for line in text.splitlines():
         s = line.strip()
         if not s or s.startswith("#"):
+            continue
+        if in_array:
+            in_array = "]" not in s.split("#", 1)[0]
             continue
         if s.startswith("[") and s.endswith("]"):
             in_update = s == "[update]"
@@ -140,6 +147,8 @@ def _update_table_value(text: str, key: str) -> Optional[str]:
         k, _, v = s.partition("=")
         if _strip_toml_key_quotes(k.strip()) == key:
             return v.strip()
+        value = v.split("#", 1)[0]
+        in_array = value.lstrip().startswith("[") and "]" not in value  # closes on a later line
     return None
 
 

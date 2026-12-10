@@ -9,12 +9,13 @@ malicious commit is still a valid fast-forward. Default stays off (clone-and-go)
 from __future__ import annotations
 
 import subprocess
+import warnings
 from pathlib import Path
 
 import pytest
 
 from cohort.install_model import CohortPaths
-from cohort.update import _commit_is_signed, _require_signed, do_update
+from cohort.update import _commit_is_signed, _read_update_config, _require_signed, do_update
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
@@ -124,6 +125,50 @@ def test_update_table_value_warns_on_an_unparseable_update_line(tmp_path):
     # leaves a trace rather than failing open without a word.
     home = tmp_path / "home"
     _write_config(home, "[update]\nrequire_signed true\n")
+    with pytest.warns(UserWarning, match="unparseable line in \\[update\\]"):
+        assert _require_signed(home) is False
+
+
+_MULTI_LINE_SIGNED_BY = (
+    "[update]\n"
+    "signed_by = [  # pinned signers\n"
+    '  "SHA256:aaa",  # primary\n'
+    '  "SHA256:bbb",\n'
+    "]\n"
+)
+
+
+def test_a_multi_line_array_in_update_raises_no_unparseable_warning(tmp_path):
+    # The array's continuation lines have no '=', but they are part of a valid
+    # value, not a typo. Warning on them makes every update noisy and trains users
+    # to ignore the warning that exists to catch real typos. Keys after the array
+    # must still be found.
+    home = tmp_path / "home"
+    _write_config(home, _MULTI_LINE_SIGNED_BY + 'require_signed = true\nupstream_branch = "main"\n')
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert _require_signed(home) is True
+        assert _read_update_config(home) == (None, "main")
+
+
+def test_a_stray_line_after_a_multi_line_array_still_warns(tmp_path):
+    home = tmp_path / "home"
+    _write_config(home, _MULTI_LINE_SIGNED_BY + "require_signed true\n")
+    with pytest.warns(UserWarning, match="unparseable line in \\[update\\]"):
+        assert _require_signed(home) is False
+
+
+def test_a_single_line_array_does_not_hide_a_stray_line_after_it(tmp_path):
+    # Guards against the array skip swallowing the rest of the table.
+    home = tmp_path / "home"
+    _write_config(home, '[update]\nsigned_by = ["SHA256:aaa"]\nrequire_signed true\n')
+    with pytest.warns(UserWarning, match="unparseable line in \\[update\\]"):
+        assert _require_signed(home) is False
+
+
+def test_a_bracket_inside_a_string_value_does_not_open_an_array(tmp_path):
+    home = tmp_path / "home"
+    _write_config(home, '[update]\nupstream_branch = "odd[name"\nrequire_signed true\n')
     with pytest.warns(UserWarning, match="unparseable line in \\[update\\]"):
         assert _require_signed(home) is False
 
