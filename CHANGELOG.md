@@ -30,6 +30,12 @@ While Cohort is pre-1.0, a minor bump may include breaking changes.
   `/code-review` replaced the bundled review. The `code-reviewer` agent still gives the
   five-axis review. The three-persona go/no-go with a rollback plan has no replacement.
 
+### Fixed
+- **A multi-line `signed_by` array no longer makes every `cohort update` warn.** The
+  `[update]` scanner reported each continuation line of the array as an "unparseable line"
+  (six warnings per update). The pins were always read correctly; only the warning was wrong,
+  and it buried the warnings meant for real typos.
+
 ### Security
 - **An explicit project context can no longer override a repo's own egress opt-out
   (#229).** A non-empty `project_context_text` used to replace `.cohort/project_context.md`,
