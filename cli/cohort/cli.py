@@ -730,6 +730,27 @@ def compile(  # noqa: A001 - matches the user-facing command name
     raise typer.Exit(code=0)
 
 
+def _project_root_or_exit(command: str) -> Path:
+    """The repo a project-writing command acts on; exits 2 when that is ``$HOME``.
+
+    With no ``.git`` above the cwd, ``find_repo_root`` falls back to the cwd itself. From
+    ``$HOME`` that "project" is the global install — the same ``.cohort/`` and
+    ``.claude/`` — so a project command there acts on the global office, and
+    ``deinit --purge`` deletes it along with the personal layer under ``~/.cohort/my``.
+    ``init`` has always refused this; every command that writes the project tier must too.
+    """
+    repo = find_repo_root(Path.cwd())
+    if repo.resolve() == Path.home().resolve():
+        typer.echo(
+            f"error: this is your home directory, not a project repo — its .cohort/ is the "
+            f"global install, so `cohort {command}` here would act on it. Run it from inside "
+            f"a repo that has run `cohort init`.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    return repo
+
+
 def _recompile_project(
     *, global_only_flags: list[str], copy: bool, dry_run: bool, json_output: bool
 ) -> NoReturn:
@@ -751,18 +772,7 @@ def _recompile_project(
             err=True,
         )
         raise typer.Exit(code=2)
-    repo = find_repo_root(Path.cwd())
-    if repo.resolve() == Path.home().resolve():
-        # With no `.git` above the cwd, find_repo_root falls back to the cwd itself. From
-        # $HOME that "project" is the global install (same .cohort/ and .claude/), so a
-        # project recompile would stage nothing there and dangle every global link.
-        typer.echo(
-            "error: this is your home directory, not a project repo — its .cohort/ is the "
-            "global install, and a project recompile here would empty it. Run "
-            "`cohort recompile --project` from inside a repo that has run `cohort init`.",
-            err=True,
-        )
-        raise typer.Exit(code=2)
+    repo = _project_root_or_exit("recompile --project")
     try:
         report = do_install_project(repo, mode="copy" if copy else None, dry_run=dry_run)
     except UsageError as exc:
@@ -3146,7 +3156,7 @@ def deinit(
 ) -> None:
     """Reverse the project install (preserving team content unless --purge)."""
     effective_dry_run = dry_run or ctx.obj.get("dry_run", False)
-    report = do_deinit(find_repo_root(Path.cwd()), purge, effective_dry_run, home=Path.home())
+    report = do_deinit(_project_root_or_exit("deinit"), purge, effective_dry_run, home=Path.home())
 
     def human(r: dict) -> None:
         if r.get("nothing"):
@@ -3521,7 +3531,7 @@ def add_memory(
             source_path, Path.home(), name, description,
             priority=priority, display_name=display_name, body=body,
             dry_run=effective_dry_run, to=to,
-            repo=find_repo_root(Path.cwd()) if to == "project" else None,
+            repo=_project_root_or_exit("add-memory --to project") if to == "project" else None,
         )
     except AddMemoryError as exc:
         typer.echo(f"error: {exc}", err=True)
@@ -3932,6 +3942,7 @@ def add_specialist(
     )
 
     effective_dry_run = dry_run or ctx.obj.get("dry_run", False)
+    repo = _project_root_or_exit("add-specialist")  # before any prompt or write
     if name is None:
         inputs = prompt_add_specialist_inputs()
     else:
@@ -3949,7 +3960,7 @@ def add_specialist(
         body = body_path.read_text(encoding="utf-8")
     try:
         report = do_add_specialist(
-            find_repo_root(Path.cwd()), Path.home(), inputs["name"], inputs["display_name"],
+            repo, Path.home(), inputs["name"], inputs["display_name"],
             inputs["department"], inputs["description"], effective_dry_run, body=body,
         )
     except AddSpecialistError as exc:
@@ -3986,7 +3997,9 @@ def remove_specialist(
 
     effective_dry_run = dry_run or ctx.obj.get("dry_run", False)
     try:
-        report = do_remove_specialist(find_repo_root(Path.cwd()), Path.home(), name, effective_dry_run)
+        report = do_remove_specialist(
+            _project_root_or_exit("remove-specialist"), Path.home(), name, effective_dry_run
+        )
     except RemoveSpecialistError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=1)
