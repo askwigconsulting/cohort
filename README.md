@@ -76,7 +76,8 @@ equivalent works (`pipx install .`, or adding the venv `bin/` to your shell rc).
 
 `recompile` compiles the office roster from canonical and places it into each selected IDE (it's
 compile-then-install; plain `install` only places already-compiled output); `init` scaffolds the per-repo shared context
-(`<repo>/.cohort/`) and wires it into project memory; `add-specialist` adds a repo-local advisor;
+(`<repo>/.cohort/`) and wires it into project memory; `add-specialist` adds a repo-local advisor,
+and `recompile --project` rebuilds the repo's specialists after you hand-edit `.cohort/canonical/`;
 `snapshot`/`weekly-report` capture and roll up sessions; `feedback` → `propose-improvement` →
 `submit-proposals` is the human-gated self-improvement loop (proposals become **draft PRs** — you
 review and merge; on a fresh clone of the public repo, submitting needs push access or your own
@@ -287,8 +288,9 @@ The dev-workflow commands live here too: `/breakdown` · `/spec` · `/build` (th
 implement–test–verify loop) · `/test`, and `/deliver <issue>` — the issue-driven
 outer loop that builds on a branch, has an independent judge verify each acceptance criterion
 (max 3 rounds), and ends at a **draft** PR a human reviews. `/crew` is the fan-out loop for
-larger work: a coordinator-tier session (Fable preferred, Opus a full coordinator too — never
-below Opus) researches and plans, routes each task to the cheapest capable model tier
+larger work: a coordinator-tier session (Fable preferred; Opus, or Sonnet 5.5+ at extra-high
+effort, are full coordinators too — never below that floor) researches and plans, routes each
+task to the cheapest capable model tier
 (fable/opus/sonnet/haiku, max 20 agents in flight), and verifies every task itself before signoff.
 `/consult-gpt` brings a second vendor's model into the room — an advisory, read-only ChatGPT
 opinion via the OpenAI Codex CLI, cross-examined against Claude's own analysis, never executed

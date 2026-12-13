@@ -12,6 +12,12 @@ While Cohort is pre-1.0, a minor bump may include breaking changes.
 ## [Unreleased]
 
 ### Added
+- **`cohort recompile --project`.** Hand-editing a project specialist's canonical source
+  (`.cohort/canonical/agents/<name>.md`) left the compiled copy that `.claude/agents/` links to,
+  and the specialist roster in `project_context.md`, stale, and no command refreshed them.
+  `recompile --project` runs the same project-tier writer `add-specialist` uses, for the current
+  repo, with `--dry-run` and `--json`. It refuses the global-only `--ide`, `--agents`, `--source`
+  and `--force` rather than ignoring them.
 - **Reverse engineering, method-only.** A `reverse-engineer` skill, a `/reverse` command and an
   advisory `ReverseEngineer` specialist, adapted from [REA](https://github.com/morluto/rea)
   (MIT). Analysis is static-first and read-only; running, debugging, instrumenting or
@@ -20,6 +26,14 @@ While Cohort is pre-1.0, a minor bump may include breaking changes.
   or fetch it. See `docs/reverse-engineering.md`.
 
 ### Changed
+- **Sonnet 5.5 at extra-high effort is now the default lowest coordinator for fan-outs.**
+  `/crew`, `/scout`, `/audit` and `/brainstorm` (and a federated manager) previously ran only
+  on Fable or Opus. They now also run on Sonnet 5.5 or newer at extra-high effort (`xhigh`) —
+  the *coordinator floor*, declared once in `docs/model-tiers.md`. A Sonnet coordinator works
+  in Fable mode, routes fable-tier work to a fable or opus worker, and raises anything beyond
+  what it can coordinate to you. Sonnet at a lower effort, or Haiku, is still below the floor:
+  the command recommends `/effort xhigh` or `/model opus` instead. Worker routing is
+  unchanged. Recompile (`cohort recompile`) to pick it up in your IDE.
 - **Three commands renamed because their names replaced Claude Code built-ins.** `/plan` is now
   `/breakdown`, `/goal` is now `/deliver` and `/feedback` is now `/rate`. There are no aliases
   for the old names, which now reach the built-ins. The `cohort feedback` CLI command is

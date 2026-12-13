@@ -117,10 +117,13 @@ structural and testable.
   vendor-extensible.** `/crew` (with the `model-orchestration` + `fable-mode`
   memories) is prose in canonical artifacts, not a CLI code path — Cohort adds no
   scheduler; the coordinating Claude session *is* the scheduler. Two invariants keep it
-  safe. **A coordinator tier floor:** orchestration runs only on Fable (preferred) or
-  Opus, never below, because decomposition/routing/adversarial-signoff are exactly the
-  judgments a lower tier gets wrong; an Opus coordinator escalates a genuinely
-  Fable-suited task to the human rather than absorbing it. **Coordinator verification is
+  safe. **A coordinator tier floor:** orchestration runs only on Fable (preferred), Opus,
+  or Sonnet 5.5+ at extra-high effort, never below, because
+  decomposition/routing/adversarial-signoff are exactly the judgments a lower tier or a
+  lower effort gets wrong; an Opus or Sonnet coordinator escalates a genuinely
+  Fable-suited task to the human rather than absorbing it. (The floor was Opus until
+  Sonnet 5.5 at extra-high effort was judged able to carry the protocol; it lives in
+  `docs/model-tiers.md`.) **Coordinator verification is
   the gate:** every worker's output — Claude subagent or external model — is an untrusted
   claim the coordinator re-verifies (re-run tests, read the diff) before signoff, and the
   human's commit/PR review is unchanged. Cross-vendor collaboration enters here on the

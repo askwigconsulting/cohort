@@ -417,10 +417,16 @@ def _remove_stale_placed(stale: list[Op], manifest: Manifest, paths: CohortPaths
     return result.outcomes
 
 
-def do_install_project(repo: Path, mode: Optional[str] = None) -> dict[str, Any]:
+def do_install_project(
+    repo: Path, mode: Optional[str] = None, dry_run: bool = False
+) -> dict[str, Any]:
     """Compile ``<repo>/.cohort/canonical/`` at *project* scope and place it into
     ``<repo>/.claude/`` via the project manifest — reversible, and isolated from the
     global office (the executor's base is the repo, never ``$HOME``).
+
+    With ``dry_run`` the tier is rendered in memory only: nothing is staged, placed,
+    pruned or refreshed, and the report lists what *would* be staged (no ``applied`` /
+    ``pruned`` counts, since nothing was applied).
 
     Claude-only for now (the project tier hardcodes claude, like ``add-specialist``).
     ``project_tier=True`` disables office-directory injection (no project
@@ -455,6 +461,15 @@ def do_install_project(repo: Path, mode: Optional[str] = None) -> dict[str, Any]
     ide = "claude"
     mode = mode or resolve_mode(False)  # Windows-safe default (copy without symlink rights)
     result = compile_ide(ppaths.cohort_home, ide, scope="project", project_tier=True)
+    if dry_run:
+        return {
+            "action": "project-recompile",
+            "dry_run": True,
+            "ide": ide,
+            "staged": [s.staged_rel for s in result.staged],
+            "scope_filtered": result.scope_filtered,
+            "doers": _project_doers(ppaths),
+        }
     write_staging(ppaths, result)
     plan = scan_staging_ops(ppaths, ide, mode)
     # #215: guard the load→apply→persist cycle so a concurrent project recompile

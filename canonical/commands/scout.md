@@ -18,8 +18,11 @@ decomposes the target into disjoint areas and routes each to the cheapest capabl
 Reviewers are **advisory and read-only** — they find; the coordinator verifies; the human
 decides. This is the review sibling of `/crew`.
 
-Run `/scout` only from a coordinator tier (Fable, preferred, or Opus) — decomposition,
-routing, and adversarial synthesis are the judgments a lower tier gets wrong.
+Run `/scout` only from a coordinator tier — Fable (preferred), Opus, or Sonnet 5.5 (or
+newer) at extra-high effort, the **coordinator floor** (see `/crew` §0). Decomposition,
+routing, and adversarial synthesis are the judgments a lower tier or a lower effort gets
+wrong: on Sonnet below extra-high effort, or on Haiku, recommend `/effort xhigh` or
+`/model opus` before running it.
 
 ## 1. Scope — carve disjoint areas
 

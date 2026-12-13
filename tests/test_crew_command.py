@@ -1,7 +1,8 @@
 """Wording-lock for the compiled /crew command.
 
 /crew is the standard fan-out development protocol, widened across vendors: the
-coordinating session (Fable or Opus) researches, plans, routes tasks to model
+coordinating session (Fable, Opus, or Sonnet 5.5+ at extra-high effort) researches,
+plans, routes tasks to model
 tiers *and vendors*, and signs off. Claude subagents write directly; external
 engines only ever propose gated patches. Several guards in its body are
 load-bearing and must never silently regress, in the style of test_goal_command:
@@ -13,9 +14,11 @@ load-bearing and must never silently regress, in the style of test_goal_command:
   commit in the coordinator's shared checkout;
 - the **worker kickback** — a worker returns a beyond-tier task from below;
 - the **tier routing** table (fable/opus/sonnet/haiku);
-- the **coordinator floor** — never coordinate below Opus; and
+- the **coordinator floor** — never coordinate below Sonnet 5.5 at extra-high effort;
 - **Opus as a first-class coordinator** that escalates a genuinely Fable-suited
-  task to the user.
+  task to the user; and
+- **Sonnet at extra-high effort as the floor coordinator**, which routes fable-tier
+  work to a worker and escalates what it cannot coordinate.
 
 If the wording is reworded, update these assertions deliberately.
 """
@@ -112,9 +115,28 @@ def test_crew_opus_escalates_a_fable_suited_task_to_the_user():
     assert "skip it" in flat
 
 
-def test_crew_never_coordinates_below_opus():
-    # The pattern must never repeat on Sonnet/Haiku: recommend switching up.
-    body = _compiled_crew_body()
+def test_crew_sonnet_at_extra_high_effort_is_the_coordinator_floor():
+    # Sonnet 5.5+ at extra-high effort is the default lowest model *and* effort.
     flat = " ".join(_compiled_crew_body().split())
+    assert "Sonnet 5.5 (or newer) at extra-high effort" in flat
+    assert "the **coordinator floor**" in flat
+    assert "the default lowest model *and* effort `/crew` runs on" in flat
+
+
+def test_crew_sonnet_floor_routes_fable_work_to_a_worker_and_escalates():
+    # A Sonnet coordinator never absorbs fable-tier work or a call beyond it:
+    # it routes fable work to a worker and raises the rest to the user.
+    flat = " ".join(_compiled_crew_body().split())
+    assert "Route fable-tier work to a fable or opus *worker* rather than doing it yourself" in flat
+    assert "genuinely beyond what you can coordinate with confidence" in flat
+    assert "hand that piece to a Fable or Opus session now" in flat
+
+
+def test_crew_never_coordinates_below_the_floor():
+    # Below the floor (Sonnet at lower effort, or Haiku) the pattern never repeats:
+    # recommend switching up instead of coordinating.
+    body = _compiled_crew_body()
+    flat = " ".join(body.split())
     assert "do not run `/crew`" in body
-    assert "the pattern never repeats below Opus" in flat
+    assert "the pattern never repeats below the coordinator floor" in flat
+    assert "recommend `/effort xhigh` (on Sonnet) or `/model opus`" in flat

@@ -25,10 +25,11 @@ agents (legal, finance, security, cloud, HR, and more) plus a ChiefOfStaff triag
   verdict block; on FAIL the failing verdicts feed the next round (max 3). It ends at a **draft**
   PR — the human gate is PR review. `/deliver` is human-invoked, never a synced doer.
   `/crew` is the **fan-out** loop for substantive work: a coordinator-tier session
-  (Fable preferred, Opus a full coordinator too — never below Opus) researches and plans,
+  (Fable preferred; Opus, or Sonnet 5.5+ at extra-high effort, are full coordinators too —
+  never below that floor) researches and plans,
   routes tasks to model tiers (fable/opus/sonnet/haiku, max 20 agents in flight), and
-  verifies every task's acceptance criteria itself before signoff; an Opus coordinator
-  raises a genuinely Fable-suited task to the user rather than absorbing it.
+  verifies every task's acceptance criteria itself before signoff; an Opus or Sonnet
+  coordinator raises a genuinely Fable-suited task to the user rather than absorbing it.
 - **Second opinions across vendors.** `/consult-gpt` brings ChatGPT into the office as an
   advisory, read-only opinion (OpenAI Codex CLI) — cross-examined against Claude's own
   analysis, an untrusted claim to verify, never executed; `/crew` consults it on

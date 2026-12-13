@@ -46,8 +46,10 @@ changes only when Claude integrates a reviewed diff.
 ## 0. Coordinator model
 
 Research, decomposition, routing, and signoff are the highest-judgment steps, so `/crew`
-runs only on a **coordinator-tier** model — **Fable (preferred) or Opus**.
-Both are first-class coordinators; pick by which model is running the session:
+runs only on a **coordinator-tier** model — **Fable (preferred), Opus, or Sonnet 5.5 (or
+newer) at extra-high effort**. All three are first-class coordinators. Sonnet at extra-high
+effort is the **coordinator floor**: the default lowest model *and* effort `/crew` runs on.
+Pick by which model is running the session:
 
 - **On Fable** — the ideal coordinator. Proceed.
 - **On Opus** — a full coordinator in its own right, not a degraded fallback. Coordinate
@@ -58,11 +60,20 @@ Both are first-class coordinators; pick by which model is running the session:
   work). **Raise it to the user** with three choices: (a) task that piece to Fable now,
   (b) document and save it as future work, or (c) skip it. The user decides; the cap, the
   signoff, and the isolation rule are unchanged.
-- **On Sonnet or Haiku — do not run `/crew`.** Decomposition, routing, and adversarial
-  signoff are exactly the judgments a lower tier gets wrong, so **the pattern never
-  repeats below Opus.** Say so and recommend `/model opus` (or `fable`) before running
-  the protocol; if the user prefers to stay put, do the work inline rather than
-  coordinating a fan-out from a sub-Opus session.
+- **On Sonnet 5.5 (or newer) at extra-high effort** — the floor, and a full coordinator at
+  it. Coordinate directly, operating in **Fable mode**. Route fable-tier work to a fable or
+  opus *worker* rather than doing it yourself; the plan and the signoff stay with you, and
+  the `/consult-gpt` cross-examination §2 requires for any fable-tier plan is not optional.
+  If you judge the decomposition, a routing call, or a signoff **genuinely beyond what you
+  can coordinate with confidence**, raise it to the user with the same three choices: (a)
+  hand that piece to a Fable or Opus session now, (b) document and save it as future work,
+  or (c) skip it. Never absorb it quietly.
+- **On Sonnet below extra-high effort, or on Haiku — do not run `/crew`.** Decomposition,
+  routing, and adversarial signoff are exactly the judgments a lower tier or a lower effort
+  gets wrong, so **the pattern never repeats below the coordinator floor.** Say so and
+  recommend `/effort xhigh` (on Sonnet) or `/model opus` (or `fable`) before running the
+  protocol; if the user prefers to stay put, do the work inline rather than coordinating a
+  fan-out from below the floor.
 
 Whichever model coordinates never delegates the plan or the signoff to a subagent.
 
@@ -131,7 +142,7 @@ not a runtime limit the system enforces.
 
 **Federated (three-tier) fan-out, when the work is large.** For roughly 20+ cleanly
 separable task-groups on disjoint subtrees, the Director may delegate each group to an
-ephemeral **manager** — a coordinator-tier (Fable/Opus) sub-session that runs this same
+ephemeral **manager** — a coordinator-tier (at or above the coordinator floor) sub-session that runs this same
 protocol over its group and returns a result. Each manager coordinates **at most 5 agents
 per manager at a time**; the Director keeps the total (managers + their live agents) within
 the 20 global cap. Managers verify their own group's acceptance criteria; the Director
@@ -176,7 +187,7 @@ Every worker's output — Claude subagent or external patch — is a
    at fable tier, stop and report to the user. A worker **kickback** (it returned
    the task as beyond its tier rather than attempting it) skips the retry and
    escalates a tier immediately — the worker already judged a same-tier redo
-   futile; a kickback that reaches fable tier under an Opus coordinator raises the
+   futile; a kickback that reaches fable tier under an Opus or Sonnet coordinator raises the
    Fable-suited decision to the user (per §0).
 4. For **fable-tier** tasks — and for any external engine's patch, whose foreign
    authorship earns *extra* adversarial scrutiny — additionally gets an independent
