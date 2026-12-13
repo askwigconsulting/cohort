@@ -225,12 +225,13 @@ spots. Record the phase each run and read the *next* one from here.
 | r4 (2026-09-10) | simple-heavy — Haiku ×2, Sonnet ×3, Opus ×3, Fable ×4 (always-on + business + honesty), Codex ×2; grok unavailable |
 | r5 (2026-09-14) | balanced — Sonnet ×2, Opus ×6, Fable ×4 (always-on + business + security), Codex ×2, 3 Fable refuters; grok unavailable |
 | r6 (2026-12-13) | complex-heavy — full scope (every dimension): Fable ×9 + Opus ×9 reviewers, Codex ×2, Grok ×2, 3 Fable refuters; coordinator Sonnet 5.5 @ xhigh (first run at PR #314's floor) |
-| **next run** | **simple-heavy** — Sonnet/Haiku wherever the floor allows, with the always-on dimensions (critical-path, go-to-market, vendor-reachability) held at a capable tier. Priority slice: re-run the fixes for H1–H3 (the `.git` jail, my-office record order, the `$HOME` guard) *first*, then the dimensions whose r6 reviewer was Opus-only (supply-chain, ops, dead-ends, docs, tests). Record the coordinator model + effort in the header (GTM-3) |
+| **next run** | **simple-heavy** — Sonnet/Haiku wherever the floor allows, with the always-on dimensions (critical-path, go-to-market, vendor-reachability) held at a capable tier. Priority slice: re-run the fixes for H1–H3 (the `.git` jail, my-office record order, the `$HOME` guard — check that `158775c` actually landed on `master`) *first*, then the dimensions whose r6 reviewer was Opus-only (supply-chain, ops, dead-ends, docs, tests). Record the coordinator model + effort in the header (GTM-3) |
 
 ## Run 6 — 2026-12-13 — three months after r5
 
 Full report: [`r6-2026-12-13.md`](r6-2026-12-13.md). **Full scope** (every dimension, both tracks) at the
-request of the owner, on branch `feat/sonnet-coordinator-floor` @ `3ec3f49` (PR #314). Coordinator:
+request of the owner, on branch `feat/sonnet-coordinator-floor` @ `3ec3f49` (PR #314 — **merged after the audit
+as squash `0283aed`, 2026-12-13T19:41:10Z; this audit branch lacks it**). Coordinator:
 **Sonnet 5.5 @ xhigh** — the first run at the floor that PR introduces. Phase **complex-heavy**: 18 Claude
 reviewers (Fable ×9, Opus ×9), Codex ×2, Grok ×2, 3 Fable refuters, each assigned findings it did not write.
 Baseline ≈1,789 tests green (exit 0, 4 skipped). **Vendors that answered:** Anthropic (Fable, Opus, Sonnet),
@@ -242,10 +243,13 @@ interrupted five agents mid-run; all resumed and delivered.
 Headline: **three HIGHs.** H1 — a jailed engine replaces the worktree `.git` and the host's `git` then runs
 engine-chosen code (undoes #286; refuter executed the escape under bwrap). H2 — a failed `my-office sync`
 push skips the quarantine record, so a pulled hook goes live (three independent executed probes). H3 —
-from `$HOME`, project commands act on the *global* install: `recompile --project` empties it (fixed after
-the audit started by `9352edb`), but `deinit --purge` deletes the personal layer `~/.cohort/my` with a
-silent preview and `add-specialist` writes into the office source clone — both re-run and **still open at
-`9352edb`**. Some twenty MED and LOW-MED findings across PR #314 (`recompile --project` ordering, dry-run parity, moved projects, the
+from `$HOME`, project commands act on the *global* install: `recompile --project` empties it (**fixed on
+`master`** — `9352edb`, PR #314's head, merged as `0283aed`), but `deinit --purge` deletes the personal layer
+`~/.cohort/my` with a silent preview and `add-specialist` writes into the office source clone — both re-run and
+still open at `9352edb`. **Their root fix, `158775c`, is local only** (unpushed on `feat/sonnet-coordinator-floor`;
+needs a cherry-pick onto a fresh branch off `master` and a new PR) and was re-run clean: six commands exit 2,
+trees byte-identical, the purge preview now prints `rmtree <repo>/.cohort`. Not guarded, not destructive:
+`try --place`, `promote`, `context refresh`/`snapshot` from `$HOME`. Some twenty MED and LOW-MED findings across PR #314 (`recompile --project` ordering, dry-run parity, moved projects, the
 lock and dry-run untested), the critical path (default `ratchet grok` skips the path gate; `deinit`
 steered by a tracked `install_id`; a symlinked hook marker; the #287 scanner fix is partial — the
 identifier is quadratic; Ctrl-C vs process groups; the Codex doer's unconfined reads), supply chain
@@ -267,8 +271,8 @@ inbound recount); 🔲 operating jurisdiction, user jurisdictions, insurance sti
 - Vendor claims overruled or narrowed by the coordinator: Grok A "#287 holds" (hyphen runs are quadratic); Grok A "compile fails closed" (pending store only).
 
 ### Tickets
-**None filed** — fourteen proposed (T1–T14) and a reconciliation of open tickets are in the report, pending
-the owner's go-ahead: #260, #228, #226, #232 fixed in code but open; #258 re-scope; #23 superseded by
+**None filed** — fourteen proposed (T1–T14; **T1 = land `158775c` via a new PR from `master`**) and a
+reconciliation of open tickets are in the report, pending the owner's go-ahead: #260, #228, #226, #232 fixed in code but open; #258 re-scope; #23 superseded by
 `DESIGN.md:282-297`.
 
 ## Run 5 — 2026-09-14 — four days after r4
