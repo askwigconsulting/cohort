@@ -751,10 +751,20 @@ def _recompile_project(
             err=True,
         )
         raise typer.Exit(code=2)
-    try:
-        report = do_install_project(
-            find_repo_root(Path.cwd()), mode="copy" if copy else None, dry_run=dry_run
+    repo = find_repo_root(Path.cwd())
+    if repo.resolve() == Path.home().resolve():
+        # With no `.git` above the cwd, find_repo_root falls back to the cwd itself. From
+        # $HOME that "project" is the global install (same .cohort/ and .claude/), so a
+        # project recompile would stage nothing there and dangle every global link.
+        typer.echo(
+            "error: this is your home directory, not a project repo — its .cohort/ is the "
+            "global install, and a project recompile here would empty it. Run "
+            "`cohort recompile --project` from inside a repo that has run `cohort init`.",
+            err=True,
         )
+        raise typer.Exit(code=2)
+    try:
+        report = do_install_project(repo, mode="copy" if copy else None, dry_run=dry_run)
     except UsageError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=2)

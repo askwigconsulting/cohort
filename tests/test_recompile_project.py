@@ -147,6 +147,29 @@ def test_recompile_project_refuses_global_only_flags(project_repo: Path, home: P
     assert flag[0] in result.stderr and "only apply to the global install" in result.stderr
 
 
+@pytest.mark.parametrize("extra", [[], ["--dry-run"]])
+def test_recompile_project_from_home_leaves_the_global_install_intact(
+    home: Path, extra: list[str]
+):
+    # COR-1: with no .git above $HOME, the "project" resolved to $HOME itself, whose
+    # .cohort/ and .claude/ are the global install — a project recompile there staged
+    # nothing and left every global agent link dangling, while exiting 0.
+    installed = _run(
+        "recompile", "--ide", "claude", "--source", str(COHORT_SRC), repo=home, home=home
+    )
+    assert installed.returncode == 0, installed.stderr
+    agents = home / ".claude" / "agents"
+    before = sorted(p.name for p in agents.iterdir())
+    assert before and all(p.exists() for p in agents.iterdir())
+
+    result = _run("recompile", "--project", *extra, repo=home, home=home)
+
+    assert result.returncode == 2
+    assert "home directory" in result.stderr
+    assert sorted(p.name for p in agents.iterdir()) == before
+    assert all(p.exists() for p in agents.iterdir()), "a global agent link was left dangling"
+
+
 def test_recompile_project_outside_a_cohort_project_says_to_run_init(tmp_path: Path, home: Path):
     repo = _git_repo(tmp_path / "plain")
 
