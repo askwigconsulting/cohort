@@ -247,7 +247,7 @@ from `$HOME`, project commands act on the *global* install: `recompile --project
 `master`** — `9352edb`, PR #314's head, merged as `0283aed`), but `deinit --purge` deletes the personal layer
 `~/.cohort/my` with a silent preview and `add-specialist` writes into the office source clone — both re-run and
 still open at `9352edb`. **Their root fix, `158775c`, is local only** (unpushed on `feat/sonnet-coordinator-floor`;
-needs a cherry-pick onto a fresh branch off `master` and a new PR) and was re-run clean: six commands exit 2,
+needs a cherry-pick onto a fresh branch off `master` and a new PR; **since opened as PR #315**) and was re-run clean: six commands exit 2,
 trees byte-identical, the purge preview now prints `rmtree <repo>/.cohort`. Not guarded, not destructive:
 `try --place`, `promote`, `context refresh`/`snapshot` from `$HOME`. Some twenty MED and LOW-MED findings across PR #314 (`recompile --project` ordering, dry-run parity, moved projects, the
 lock and dry-run untested), the critical path (default `ratchet grok` skips the path gate; `deinit`
@@ -271,7 +271,7 @@ inbound recount); 🔲 operating jurisdiction, user jurisdictions, insurance sti
 - Vendor claims overruled or narrowed by the coordinator: Grok A "#287 holds" (hyphen runs are quadratic); Grok A "compile fails closed" (pending store only).
 
 ### Tickets
-**None filed** — fourteen proposed (T1–T14; **T1 = land `158775c` via a new PR from `master`**) and a
+**None filed** — fourteen proposed (T1–T14; **T1 = land `158775c` via a new PR from `master`, now PR #315**) and a
 reconciliation of open tickets are in the report, pending the owner's go-ahead: #260, #228, #226, #232 fixed in code but open; #258 re-scope; #23 superseded by
 `DESIGN.md:282-297`.
 
