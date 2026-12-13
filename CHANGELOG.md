@@ -45,6 +45,13 @@ While Cohort is pre-1.0, a minor bump may include breaking changes.
   five-axis review. The three-persona go/no-go with a rollback plan has no replacement.
 
 ### Fixed
+- **Project commands no longer act on the global install when run from `$HOME`.** With no `.git`
+  above the working directory, the "project" resolved to `$HOME`, whose `.cohort/` and `.claude/`
+  are the global install. `deinit --purge` there deleted `~/.cohort`, including the personal layer
+  under `~/.cohort/my`, and `add-specialist` wrote through `~/.cohort/canonical` into the office
+  clone. `deinit`, `add-specialist`, `remove-specialist`, `add-memory --to project` and
+  `recompile --project` now refuse with exit 2, as `init` always did. `deinit --purge --dry-run`
+  also lists the removal of the whole `.cohort/` directory, which the preview used to leave out.
 - **A multi-line `signed_by` array no longer makes every `cohort update` warn.** The
   `[update]` scanner reported each continuation line of the array as an "unparseable line"
   (six warnings per update). The pins were always read correctly; only the warning was wrong,
