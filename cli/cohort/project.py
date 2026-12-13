@@ -650,6 +650,10 @@ def do_deinit(
             {"op": o.op, "dest": o.dest, "action": "keep" if (o.preserve and not purge) else "remove"}
             for o in manifest.ops
         ]
+        if purge and paths.cohort_home.exists():
+            # The purge also deletes the whole `.cohort/` tree (below), which is not a
+            # manifest op — without this line the preview would hide the biggest removal.
+            would.append({"op": "rmtree", "dest": str(paths.cohort_home), "action": "remove"})
         return {"action": "deinit", "dry_run": True, "purge": purge, "ops": would}
     result = reverse_full(manifest, paths, purge=purge)
     if purge and paths.cohort_home.exists():
