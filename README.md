@@ -76,7 +76,8 @@ equivalent works (`pipx install .`, or adding the venv `bin/` to your shell rc).
 
 `recompile` compiles the office roster from canonical and places it into each selected IDE (it's
 compile-then-install; plain `install` only places already-compiled output); `init` scaffolds the per-repo shared context
-(`<repo>/.cohort/`) and wires it into project memory; `add-specialist` adds a repo-local advisor;
+(`<repo>/.cohort/`) and wires it into project memory; `add-specialist` adds a repo-local advisor,
+and `recompile --project` rebuilds the repo's specialists after you hand-edit `.cohort/canonical/`;
 `snapshot`/`weekly-report` capture and roll up sessions; `feedback` → `propose-improvement` →
 `submit-proposals` is the human-gated self-improvement loop (proposals become **draft PRs** — you
 review and merge; on a fresh clone of the public repo, submitting needs push access or your own

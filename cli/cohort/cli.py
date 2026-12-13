@@ -38,7 +38,7 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, NoReturn, Optional
 
 import typer
 
@@ -730,6 +730,62 @@ def compile(  # noqa: A001 - matches the user-facing command name
     raise typer.Exit(code=0)
 
 
+def _recompile_project(
+    *, global_only_flags: list[str], copy: bool, dry_run: bool, json_output: bool
+) -> NoReturn:
+    """``recompile --project``: rebuild this repo's project tier from ``.cohort/canonical/``.
+
+    The compiled copies in ``.cohort/compiled/`` (which ``.claude/`` links to) and the
+    specialist roster in ``project_context.md`` only follow a hand-edited source once this
+    runs. It is the same single writer ``add-specialist`` and ``remove-specialist`` use.
+    ``--ide``/``--agents``/``--source``/``--force`` shape the *global* install and are
+    refused here rather than silently ignored.
+    """
+    from .compile import CompileError
+    from .install import UsageError, do_install_project
+
+    if global_only_flags:
+        typer.echo(
+            f"error: {', '.join(global_only_flags)} only apply to the global install; "
+            f"--project recompiles this repo's Claude project tier.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    try:
+        report = do_install_project(
+            find_repo_root(Path.cwd()), mode="copy" if copy else None, dry_run=dry_run
+        )
+    except UsageError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2)
+    except (CompileError, ClobberRefused) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1)
+
+    def human(r: dict) -> None:
+        if dry_run:
+            typer.echo(
+                f"recompile --project: (dry-run) would stage {len(r['staged'])} file(s); "
+                f"nothing written"
+            )
+        else:
+            typer.echo(
+                f"recompile --project: compiled {len(r['staged'])} file(s) · "
+                f"placed {r['applied']} new · pruned {r.get('pruned', 0)}"
+            )
+
+    _emit(report, json_output, human)
+    if report.get("scope_filtered"):
+        typer.echo(
+            f"note: not compiled at the project tier (wrong scope): "
+            f"{', '.join(report['scope_filtered'])} — set `scope: project` or move the "
+            f"artifact to the global office.",
+            err=True,
+        )
+    _warn_project_doers(report)
+    raise typer.Exit(code=0)
+
+
 @app.command()
 def recompile(
     ctx: typer.Context,
@@ -738,15 +794,33 @@ def recompile(
     copy: bool = typer.Option(False, "--copy", help="Materialize copies instead of symlinks."),
     force: bool = typer.Option(False, "--force", help="Back up and replace foreign files at a dest."),
     source: Optional[str] = typer.Option(None, "--source", help="Path to the Cohort source repo."),
+    project: bool = typer.Option(
+        False, "--project",
+        help="Recompile this repo's project tier (.cohort/canonical → .claude/) instead of the global install.",
+    ),
     dry_run: bool = typer.Option(False, "--dry-run", help="Render to a temp + show the plan; write nothing."),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON."),
 ) -> None:
-    """Compile canonical → staging, then install (idempotent when unchanged)."""
+    """Compile canonical → staging, then install (idempotent when unchanged).
+
+    With --project, recompile the current repo's project specialists instead — run it
+    after hand-editing `.cohort/canonical/`.
+    """
     from .compile import CompileError, compile_ide, planned_dests, write_staging
     from .install import CancelledSelection, UsageError, do_install
     from .office_setup import SetupError, effective_roster, persist_roster
 
     effective_dry_run = dry_run or ctx.obj.get("dry_run", False)
+    if project:
+        _recompile_project(
+            global_only_flags=[
+                flag for flag, given in (
+                    ("--ide", ide is not None), ("--agents", agents is not None),
+                    ("--source", source is not None), ("--force", force),
+                ) if given
+            ],
+            copy=copy, dry_run=effective_dry_run, json_output=json_output,
+        )
     try:
         selection, source_path = _resolve_for_compile(ide, source)
         roster = effective_roster(Path.home(), agents, source_path)

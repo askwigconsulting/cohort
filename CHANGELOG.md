@@ -12,6 +12,12 @@ While Cohort is pre-1.0, a minor bump may include breaking changes.
 ## [Unreleased]
 
 ### Added
+- **`cohort recompile --project`.** Hand-editing a project specialist's canonical source
+  (`.cohort/canonical/agents/<name>.md`) left the compiled copy that `.claude/agents/` links to,
+  and the specialist roster in `project_context.md`, stale, and no command refreshed them.
+  `recompile --project` runs the same project-tier writer `add-specialist` uses, for the current
+  repo, with `--dry-run` and `--json`. It refuses the global-only `--ide`, `--agents`, `--source`
+  and `--force` rather than ignoring them.
 - **Reverse engineering, method-only.** A `reverse-engineer` skill, a `/reverse` command and an
   advisory `ReverseEngineer` specialist, adapted from [REA](https://github.com/morluto/rea)
   (MIT). Analysis is static-first and read-only; running, debugging, instrumenting or
