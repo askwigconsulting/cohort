@@ -26,8 +26,9 @@ agent inherits the conversation's model — see DESIGN decision `[Q]`.)
 ## Orchestration routing tier (the `/crew` protocol)
 
 `/crew` routes each task to the cheapest capable tier. These are richer than the
-3-value agent field because coordination needs a floor *between the top two* — the
-coordinator tier is Fable-or-Opus, never below. The names below are the concrete models
+3-value agent field because routing a worker and *running* the fan-out are different
+jobs — the coordinator has its own floor (see [Coordinator floor](#coordinator-floor)
+below). The names below are the concrete models
 as of the date this file was last updated; the orchestration canon (`crew.md`,
 `model-orchestration.md`, `fable-mode.md`) references them, and `cohort lint` checks each
 tier here still appears there.
@@ -60,4 +61,21 @@ fallback, and the per-manager number simply doesn't apply.
 then run `cohort lint` — it enumerates every canonical file whose tier names need the
 same sweep, so nothing is missed. (Fully abstracting the concrete names out of the
 orchestration prose — so *no* sweep is ever needed — is a larger change tracked
-separately; the concrete names are kept deliberately for now.)
+separately; the concrete names are kept deliberately for now.) The coordinator floor
+below is not lint-checked: sweep it by hand when the Sonnet generation moves.
+
+## Coordinator floor
+
+Which model may **run** a fan-out — `/crew`, `/scout`, `/audit`, `/brainstorm`, and a
+federated manager — is a separate question from which tier a *worker* is routed to. The
+default lowest model and effort a coordinator may run on is:
+
+- **Model:** Sonnet **5.5** (or newer)
+- **Effort:** **extra-high** (`xhigh`; set with `/effort xhigh`)
+
+Fable (preferred) and Opus coordinate at whatever effort the session runs. Sonnet
+coordinates **only at extra-high effort**; Sonnet at a lower effort, or Haiku at any
+effort, is below the floor — the command says so and recommends `/effort xhigh` or
+`/model opus` rather than coordinating from there. The floor governs the coordinator
+and its managers only; the worker routing table above is unchanged. Like the in-flight
+cap, it is coordinator discipline stated in prose, not a runtime gate (DESIGN `[S]`).

@@ -9,7 +9,8 @@ prerequisite the federated model needs and the line it must not cross.
 
 ### Flat (default): one coordinator → workers
 
-A single coordinator-tier session (Fable or Opus) runs `/crew`: it researches, decomposes,
+A single coordinator-tier session (Fable, Opus, or Sonnet 5.5+ at extra-high effort — the
+[coordinator floor](model-tiers.md#coordinator-floor)) runs `/crew`: it researches, decomposes,
 routes each task to the cheapest capable tier, keeps **≤20 agents in flight at once across
 all tiers** (queueing the rest), verifies every task's acceptance criteria itself, and
 signs off. Concurrent writers get disjoint file footprints or their own worktrees. This is
@@ -18,7 +19,7 @@ the right model for almost everything.
 ### Federated (three-tier): Director → Managers → Agents
 
 For large work, the coordinator becomes a **Director** that delegates each task-group to an
-ephemeral **manager** — itself a coordinator-tier (Fable/Opus) sub-session that runs this
+ephemeral **manager** — itself a coordinator-tier (at or above the coordinator floor) sub-session that runs this
 same protocol over its group and returns a result. Numbers:
 
 - **≤5 agents per manager at a time**, and

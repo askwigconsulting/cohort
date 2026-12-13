@@ -287,8 +287,9 @@ The dev-workflow commands live here too: `/breakdown` · `/spec` · `/build` (th
 implement–test–verify loop) · `/test`, and `/deliver <issue>` — the issue-driven
 outer loop that builds on a branch, has an independent judge verify each acceptance criterion
 (max 3 rounds), and ends at a **draft** PR a human reviews. `/crew` is the fan-out loop for
-larger work: a coordinator-tier session (Fable preferred, Opus a full coordinator too — never
-below Opus) researches and plans, routes each task to the cheapest capable model tier
+larger work: a coordinator-tier session (Fable preferred; Opus, or Sonnet 5.5+ at extra-high
+effort, are full coordinators too — never below that floor) researches and plans, routes each
+task to the cheapest capable model tier
 (fable/opus/sonnet/haiku, max 20 agents in flight), and verifies every task itself before signoff.
 `/consult-gpt` brings a second vendor's model into the room — an advisory, read-only ChatGPT
 opinion via the OpenAI Codex CLI, cross-examined against Claude's own analysis, never executed

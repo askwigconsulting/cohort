@@ -20,6 +20,14 @@ While Cohort is pre-1.0, a minor bump may include breaking changes.
   or fetch it. See `docs/reverse-engineering.md`.
 
 ### Changed
+- **Sonnet 5.5 at extra-high effort is now the default lowest coordinator for fan-outs.**
+  `/crew`, `/scout`, `/audit` and `/brainstorm` (and a federated manager) previously ran only
+  on Fable or Opus. They now also run on Sonnet 5.5 or newer at extra-high effort (`xhigh`) —
+  the *coordinator floor*, declared once in `docs/model-tiers.md`. A Sonnet coordinator works
+  in Fable mode, routes fable-tier work to a fable or opus worker, and raises anything beyond
+  what it can coordinate to you. Sonnet at a lower effort, or Haiku, is still below the floor:
+  the command recommends `/effort xhigh` or `/model opus` instead. Worker routing is
+  unchanged. Recompile (`cohort recompile`) to pick it up in your IDE.
 - **Three commands renamed because their names replaced Claude Code built-ins.** `/plan` is now
   `/breakdown`, `/goal` is now `/deliver` and `/feedback` is now `/rate`. There are no aliases
   for the old names, which now reach the built-ins. The `cohort feedback` CLI command is

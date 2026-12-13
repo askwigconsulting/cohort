@@ -18,7 +18,8 @@ on a rotation, cross-vendor, ledger-backed, coordinator-synthesized, and **read-
 advisory** — but deliberately **inverts** it wherever creativity demands the opposite of
 critique.
 
-Run it from a coordinator tier (Fable preferred, Opus acceptable). Reviewers and generators
+Run it from a coordinator tier (Fable preferred; Opus, or Sonnet 5.5 or newer at extra-high
+effort, acceptable — the coordinator floor, see `/crew` §0). Reviewers and generators
 are **advisory** — they generate and evaluate; the coordinator synthesizes; the human
 decides what to pursue. Producing anything real (a spike, a prototype, a research run) is
 `/scout`'s or `/crew`'s job, never this command's.

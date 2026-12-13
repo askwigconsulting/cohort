@@ -16,7 +16,8 @@ dry_run: true
 `/scout`. `/scout` reviews a *target* you name; `/audit` reviews *the application you did
 not name*, on a rotation, and remembers what it already covered.
 
-Run it from a coordinator tier (Fable preferred, Opus acceptable). Reviewers are
+Run it from a coordinator tier (Fable preferred; Opus, or Sonnet 5.5 or newer at extra-high
+effort, acceptable — the coordinator floor, see `/crew` §0). Reviewers are
 **advisory and read-only** — they find, the coordinator verifies, the human decides.
 
 ## Why a rotation, not a full sweep
