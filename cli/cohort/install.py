@@ -400,6 +400,8 @@ def _do_install(
         pf = _preflight_fresh(paths, fresh_results or [], mode, existing, force, global_plan)
     else:
         plan = global_plan + adapter_ops(selection, paths, source, mode)
+        if prune_stale:
+            plan += _hookless_merge_ops(existing, plan, fresh_ides or set(selection))
         pf = preflight(plan, existing, force)
     if pf.clobbers and not force:
         raise ClobberRefused(pf.clobbers)
@@ -479,6 +481,30 @@ def _stale_placed_ops(
         for o in existing.ops
         if o.dest in stale_dests
         and o.op in (OpType.LINK.value, OpType.COPY.value, OpType.BACKUP.value)
+    ]
+
+
+def _hookless_merge_ops(existing: Optional[Manifest], plan: list[Op], prune_ides: set[str]) -> list[Op]:
+    """Removal-only merge ops for key-merged files (``settings.json``) whose fresh
+    compile staged no hook fragment but where Cohort still owns entries (#329).
+
+    A compile that withholds (or drops) every hook stages no payload, so no merge op
+    is planned and the hooks merged earlier would keep running. Each returned op has
+    no ``src``: the executor merges an empty fragment, removing only the entries
+    whose content hash the manifest recorded — user-authored hooks stay. Limited to
+    ``prune_ides`` (IDEs that recompiled to real output), like stale placements.
+    """
+    if existing is None:
+        return []
+    planned_merges = {o.dest for o in plan if o.op == OpType.MERGE.value}
+    return [
+        Op(OpType.MERGE.value, o.ide, o.dest, strategy="json")
+        for o in existing.ops
+        if o.op == OpType.MERGE.value
+        and o.strategy == "json"
+        and o.tags
+        and o.ide in prune_ides
+        and o.dest not in planned_merges
     ]
 
 

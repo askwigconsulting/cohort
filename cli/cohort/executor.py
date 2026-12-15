@@ -266,8 +266,11 @@ def _plan_merge(op: Op, prior: Optional[Op], force: bool = False) -> dict:
         plan = merge.plan_block_merge(text, desired, prior.block_hash if prior else None, force)
         plan["created"] = created
         return plan
-    # json
-    fragment = json.loads(Path(op.src).read_text(encoding="utf-8"))
+    # json — no payload (``src`` None) is a removal-only merge: the compile staged no
+    # hooks, so every entry Cohort recorded is dropped (see ``_hookless_merge_ops``).
+    fragment = (
+        json.loads(Path(op.src).read_text(encoding="utf-8")) if op.src is not None else {"hooks": {}}
+    )
     existing = _load_json(dest) if dest.exists() else {}
     new_obj, owned, skipped = merge.merge_hooks(
         existing, fragment, prior.tags if prior else None, force
