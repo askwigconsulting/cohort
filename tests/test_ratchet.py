@@ -501,20 +501,21 @@ def test_ratchet_keeps_a_gain_in_a_repo_configured_to_sign_commits(
 def test_a_hung_git_records_a_failed_step_and_the_loop_continues(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """(b) A git that hangs (here: a pre-commit hook that sleeps, once) hits the timeout,
-    the step is recorded as failed, and the next iteration still runs and can keep."""
+    """(b) A git that hangs (here: the first commit times out) is recorded as a failed
+    step, and the next iteration still runs and can keep. The hang is injected at
+    ``subprocess.run`` rather than with a sleeping pre-commit hook: the ratchet's git runs
+    with hooks disabled (#317), so a hook can no longer stall it."""
     _init_git_repo(tmp_path, {"metric.txt": "10\n"})
-    hooks = tmp_path / "hooks"
-    hooks.mkdir()
-    fired = tmp_path / "hook-fired"
-    hook = hooks / "pre-commit"
-    hook.write_text(
-        f"#!/bin/sh\nif [ ! -e {fired} ]; then touch {fired}; sleep 30; fi\nexit 0\n",
-        encoding="utf-8",
-    )
-    hook.chmod(0o755)
-    subprocess.run(["git", "config", "core.hooksPath", str(hooks)], cwd=tmp_path, check=True)
-    monkeypatch.setattr(cli_doer, "_GIT_TIMEOUT_SECONDS", 1.0)
+    real_run = subprocess.run
+    hung: list[list[str]] = []
+
+    def run_with_one_hung_commit(cmd, **kwargs):
+        if "commit" in cmd and not hung:
+            hung.append(cmd)
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+        return real_run(cmd, **kwargs)
+
+    monkeypatch.setattr(ratchet.subprocess, "run", run_with_one_hung_commit)
     monkeypatch.setattr(ratchet, "_propose_into_worktree", _doer_writes([9, 8]))
 
     result = ratchet.run_ratchet(
@@ -523,7 +524,7 @@ def test_a_hung_git_records_a_failed_step_and_the_loop_continues(
 
     assert not result.steps[0].kept and "TimeoutExpired" in result.steps[0].note
     assert result.steps[1].kept and result.best == 8.0
-    assert fired.exists()
+    assert len(hung) == 1
 
 
 # === (d) #237: egress derived from the repo; codex path wire-caps + secret-scans =====
@@ -609,9 +610,12 @@ def test_ratchet_resolves_every_codex_alias_to_the_codex_path(
     monkeypatch.setattr(
         cli_doer, "run_codex_in_worktree", lambda worktree, task, **kw: seen.append(task)
     )
+    wt = tmp_path / "wt"
+    subprocess.run(["git", "worktree", "add", "-q", "--detach", str(wt)],
+                   cwd=tmp_path, check=True, capture_output=True)
     for alias in ("gpt", "chatgpt", "openai", "codex", "GPT"):
         ratchet._propose_into_worktree(
-            alias, alias, tmp_path, repo_root=tmp_path, model=None, footprint=None,
+            alias, alias, wt, repo_root=tmp_path, model=None, footprint=None,
             project_context_text="", timeout=1.0, max_wire_bytes=10_000,
         )
     assert seen == ["gpt", "chatgpt", "openai", "codex", "GPT"]

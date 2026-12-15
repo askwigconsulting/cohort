@@ -32,7 +32,6 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from cohort import gitutil
 from cohort.engines import UnknownEngineError, describe_registered_engines, gates, get_engine, patch
 from cohort.engines import cli_doer, codex_cli, patch_proposal, xai_agentic
 
@@ -290,11 +289,27 @@ def _git(worktree: Path, *args: str) -> None:
     from hanging the loop's own commits — the human signs the real PR, not the staircase.
     A git that still hangs hits the timeout and raises ``TimeoutExpired``; the loop
     records that iteration as failed and moves on rather than stalling forever.
+
+    The engine — and, in the evaluator, code the engine wrote — has had the worktree to
+    itself by the time this runs, so git is never left to discover a repository there:
+    :func:`patch_proposal.hardened_git_argv` pins the git dir recorded when the worktree
+    was created and disables fsmonitor, hooks and the ssh command, and the environment is
+    :func:`patch_proposal.hardened_git_env` (which carries :data:`gitutil.GIT_ENV`), never
+    ``os.environ`` (#317).
+
+    Raises:
+        RatchetError: the worktree's ``.git`` was replaced. That ends the loop rather
+            than failing one iteration: git is not run, and the worktree must not be
+            handed on for review.
     """
+    try:
+        argv = patch_proposal.hardened_git_argv(worktree, "-c", "commit.gpgsign=false", *args)
+    except patch_proposal.WorktreeGitTamperedError as exc:
+        raise RatchetError(str(exc)) from exc
     subprocess.run(
-        ["git", "-C", str(worktree), "-c", "commit.gpgsign=false", *args],
+        argv,
         check=True, capture_output=True,
-        env={**os.environ, **gitutil.GIT_ENV},
+        env=patch_proposal.hardened_git_env(),
         timeout=cli_doer._GIT_TIMEOUT_SECONDS,
     )
 
