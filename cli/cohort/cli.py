@@ -2610,6 +2610,9 @@ def engine_ratchet(
     except ratchet.RatchetError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=1)
+    except engine_gates.GateError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1)
 
     # The staircase.
     typer.echo(f"baseline: {result.baseline}  →  best: {result.best}  ({result.goal})")

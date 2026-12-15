@@ -27,12 +27,15 @@ a ``Co-Authored-By`` trailer attributing the change to the foreign engine.
 
 from __future__ import annotations
 
+import os
 import shutil
+import stat
 import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from cohort import gitutil
 from cohort.engines import EngineSpec, get_engine
 from cohort.engines import gates, local_records, patch
 from cohort.engines import xai, xai_agentic
@@ -59,6 +62,162 @@ class ProposalError(Exception):
     :class:`~cohort.engines.xai.EngineError`) are *not* wrapped in this — they
     propagate as-is so the CLI can map each to its own message and exit code.
     """
+
+
+class WorktreeGitTamperedError(ProposalError):
+    """An engine worktree's ``.git`` is not the pointer Cohort pinned when it created it.
+
+    Raised instead of running git: whatever replaced ``.git`` chose the config (and so the
+    commands) any git that *discovers* its repository from that directory would run.
+    """
+
+
+# Config forced onto every host-side git call against an engine worktree. Each key names a
+# command git would otherwise run on the repository's say-so: the fsmonitor hook (queried
+# by ``add``, ``status``, ``ls-files``, ``diff``…), the hook directory, and the ssh
+# transport. An empty value disables fsmonitor and sshCommand on every git version (a
+# literal ``false`` was executed as a hook path before git 2.36).
+_HARDENED_GIT_CONFIG: tuple[str, ...] = (
+    "core.fsmonitor=",
+    "core.hooksPath=/dev/null",
+    "core.sshCommand=",
+)
+
+# The only host variables a hardened git inherits: enough to find the binary, the user's
+# own (trusted) global config, a temp dir and a locale — plus what a Windows process needs
+# to start. Every ``GIT_*`` redirection (``GIT_DIR``, ``GIT_INDEX_FILE``,
+# ``GIT_CONFIG_*``, ``GIT_EXTERNAL_DIFF``…) and every host secret is dropped by omission.
+_HARDENED_GIT_ENV_PASSTHROUGH: tuple[str, ...] = (
+    "PATH", "HOME", "XDG_CONFIG_HOME", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP",
+    "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA",
+    "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT",
+)
+
+_GITDIR_POINTER_PREFIX = b"gitdir: "
+
+
+@dataclass(frozen=True)
+class _PinnedGitDir:
+    """A worktree's git dir as resolved while the worktree was still trusted, and the
+    exact bytes of the ``.git`` pointer file that named it."""
+
+    git_dir: Path
+    pointer: bytes
+
+
+# Keyed by the worktree's absolute path. Process-local on purpose: a pin is only worth
+# anything if it was taken before an engine could write the worktree, and that ordering
+# is only knowable within the process that created it.
+_PINNED_GIT_DIRS: dict[str, _PinnedGitDir] = {}
+
+
+def _pin_key(worktree: Path) -> str:
+    return os.path.normcase(os.path.abspath(worktree))
+
+
+def _read_dot_git_pointer(worktree: Path) -> bytes:
+    """The bytes of ``<worktree>/.git`` if it is a regular file (never following a link).
+
+    Raises:
+        WorktreeGitTamperedError: ``.git`` is missing, a directory, a symlink, or
+            unreadable.
+    """
+    dot_git = worktree / ".git"
+    try:
+        if not stat.S_ISREG(dot_git.lstat().st_mode):
+            raise WorktreeGitTamperedError(
+                f"{dot_git} is not a linked-worktree pointer file; refusing to run git "
+                f"against {worktree}. Do not run git inside it — delete the directory."
+            )
+        return dot_git.read_bytes()
+    except OSError as exc:
+        raise WorktreeGitTamperedError(
+            f"{dot_git} is missing or unreadable; refusing to run git against {worktree}"
+        ) from exc
+
+
+def pin_worktree_git_dir(worktree: Path) -> None:
+    """Record where ``worktree``'s real git dir is, from its ``.git`` pointer as it stands
+    *now* — so call this before any engine can write the worktree.
+
+    :func:`_create_worktree` does, for every engine worktree. Every later host-side git
+    call (:func:`hardened_git_argv`) names this git dir explicitly instead of letting git
+    discover one from the worktree, and refuses if the pointer has changed since.
+
+    Only a linked worktree is accepted, and only one whose git dir lies outside the work
+    tree: a git dir the engine can write (an ordinary ``.git`` directory) carries config
+    the engine can edit in place, so there is nothing trustworthy to pin.
+
+    Raises:
+        WorktreeGitTamperedError: ``.git`` is not a pointer file, or points inside the
+            worktree or at something that is not a directory.
+    """
+    pointer = _read_dot_git_pointer(worktree)
+    if not pointer.startswith(_GITDIR_POINTER_PREFIX):
+        raise WorktreeGitTamperedError(
+            f"{worktree / '.git'} is not a 'gitdir:' pointer; refusing to run git "
+            f"against {worktree}"
+        )
+    target = Path(os.fsdecode(pointer[len(_GITDIR_POINTER_PREFIX):].strip()))
+    git_dir = Path(os.path.abspath(target if target.is_absolute() else worktree / target))
+    if not git_dir.is_dir() or git_dir.resolve().is_relative_to(worktree.resolve()):
+        raise WorktreeGitTamperedError(
+            f"{worktree / '.git'} points at {git_dir}, which is not a git dir outside the "
+            f"work tree; refusing to run git against {worktree}"
+        )
+    _PINNED_GIT_DIRS[_pin_key(worktree)] = _PinnedGitDir(git_dir=git_dir, pointer=pointer)
+
+
+def hardened_git_argv(worktree: Path, *args: str) -> list[str]:
+    """The argv for one host-side git call against an engine-touched worktree.
+
+    The single place the three host callers (the CLI doers, the ratchet's keep/revert, and
+    tracked-file listing) get their command from, so they cannot drift apart. Two layers,
+    because an engine may have had the whole worktree to itself:
+
+    * **the repository is pinned, not discovered** — ``--git-dir`` is the git dir recorded
+      by :func:`pin_worktree_git_dir` before the engine ran (it lives under the main
+      repository, which no jail mounts) and ``--work-tree`` is the worktree, so nothing
+      the engine left at ``<worktree>/.git`` is ever opened as a repository;
+    * **no config-named command runs** — :data:`_HARDENED_GIT_CONFIG` switches off
+      fsmonitor, hooks and the ssh command even where the pinned repository's own config
+      sets them.
+
+    Pair it with :func:`hardened_git_env`. A worktree seen here for the first time is
+    pinned on the spot, under the same rules; every production worktree was already
+    pinned at creation.
+
+    Raises:
+        WorktreeGitTamperedError: ``<worktree>/.git`` is no longer the pinned pointer.
+            Git is not run: the worktree is otherwise handed to a human to review, and
+            plain git run inside it would execute whatever the replacement configured.
+    """
+    key = _pin_key(worktree)
+    if key not in _PINNED_GIT_DIRS:
+        pin_worktree_git_dir(worktree)
+    pinned = _PINNED_GIT_DIRS[key]
+    if _read_dot_git_pointer(worktree) != pinned.pointer:
+        raise WorktreeGitTamperedError(
+            f"{worktree / '.git'} was replaced after the worktree was created — an engine "
+            "can do that to make git run a command of its choosing. Nothing was run. Do "
+            f"not run git inside {worktree}; delete the directory instead."
+        )
+    argv = ["git", "-C", str(worktree), "--git-dir", str(pinned.git_dir),
+            "--work-tree", str(worktree)]
+    for setting in _HARDENED_GIT_CONFIG:
+        argv += ["-c", setting]
+    return [*argv, *args]
+
+
+def hardened_git_env() -> dict[str, str]:
+    """The environment for a :func:`hardened_git_argv` call: an allow-list of host
+    variables plus :data:`gitutil.GIT_ENV` (non-interactive, safe transports only) —
+    never ``os.environ``, whose ``GIT_*`` variables can re-point or re-configure git and
+    whose secrets a transport or helper could read."""
+    env = {
+        name: os.environ[name] for name in _HARDENED_GIT_ENV_PASSTHROUGH if name in os.environ
+    }
+    return {**env, **gitutil.GIT_ENV}
 
 
 @dataclass(frozen=True)
@@ -122,6 +281,15 @@ def _assemble_prompt(
     )
 
 
+def _repo_root_git() -> list[str]:
+    """``git`` plus the hardening config, for worktree plumbing run from the main
+    repository (trusted — no jail mounts it) about a worktree an engine may have rewritten."""
+    argv = ["git"]
+    for setting in _HARDENED_GIT_CONFIG:
+        argv += ["-c", setting]
+    return argv
+
+
 def cleanup_worktree(repo_root: Path, worktree: Path) -> None:
     """Best-effort removal of a detached worktree created by :func:`propose_patch`.
 
@@ -135,12 +303,14 @@ def cleanup_worktree(repo_root: Path, worktree: Path) -> None:
             working directory).
         worktree: The worktree directory to remove.
     """
+    _PINNED_GIT_DIRS.pop(_pin_key(worktree), None)
     try:
         subprocess.run(
-            ["git", "worktree", "remove", "--force", str(worktree)],
+            [*_repo_root_git(), "worktree", "remove", "--force", str(worktree)],
             cwd=repo_root,
             capture_output=True,
             check=False,
+            env=hardened_git_env(),
             timeout=_GIT_TIMEOUT_SECONDS,
         )
     except (OSError, subprocess.SubprocessError):
@@ -154,10 +324,11 @@ def cleanup_worktree(repo_root: Path, worktree: Path) -> None:
         pass
     try:
         subprocess.run(
-            ["git", "worktree", "prune"],
+            [*_repo_root_git(), "worktree", "prune"],
             cwd=repo_root,
             capture_output=True,
             check=False,
+            env=hardened_git_env(),
             timeout=_GIT_TIMEOUT_SECONDS,
         )
     except (OSError, subprocess.SubprocessError):
@@ -198,6 +369,9 @@ def _create_worktree(repo_root: Path) -> Path:
             "(is it a git repository with at least one commit?)"
         ) from exc
     try:
+        # Pin the real git dir NOW, while the worktree holds only what git put there:
+        # every later host git call names it explicitly (see hardened_git_argv, #317).
+        pin_worktree_git_dir(worktree)
         local_records.exclude_local_records(worktree)
     except (subprocess.SubprocessError, OSError) as exc:
         cleanup_worktree(repo_root, worktree)

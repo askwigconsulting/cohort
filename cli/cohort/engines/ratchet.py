@@ -32,7 +32,6 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from cohort import gitutil
 from cohort.engines import UnknownEngineError, describe_registered_engines, gates, get_engine, patch
 from cohort.engines import cli_doer, codex_cli, patch_proposal, xai_agentic
 
@@ -188,8 +187,12 @@ def _run_evaluator(
             stdout, stderr = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             cli_doer._kill_process_group(proc)
-            stdout, stderr = proc.communicate()
+            stdout, stderr = cli_doer._drain_after_kill(proc)
             raise subprocess.TimeoutExpired(cmd, timeout, output=stdout, stderr=stderr)
+        except BaseException:
+            cli_doer._kill_process_group(proc)  # Ctrl-C: never leave the evaluator running
+            cli_doer._drain_after_kill(proc)
+            raise
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
 
@@ -224,6 +227,55 @@ def _is_improvement(metric: float | None, best: float | None, goal: str) -> bool
     return metric < best if goal == "minimize" else metric > best
 
 
+def _task_with_declared_footprint(task: str, footprint: list[str] | None) -> str:
+    """``task`` plus the scope Codex must stay in, or ``task`` unchanged without one.
+
+    Grok is handed its footprint inside its instruction; Codex gets the same courtesy so a
+    scoped climb does not trip :func:`_refuse_changes_outside_footprint` out of ignorance.
+    The enforcement is the check, not this sentence."""
+    if not footprint:
+        return task
+    scope_lines = "\n".join(f"  - {entry}" for entry in footprint)
+    return (
+        f"{task}\n\nYou may only change files inside this declared footprint "
+        f"(paths are repo-relative):\n{scope_lines}"
+    )
+
+
+def _changed_paths(worktree: Path) -> list[str]:
+    """Repo-relative paths changed in ``worktree`` since ``HEAD``: modified, deleted (and
+    both ends of a rename), and new files that are not git-ignored."""
+    tracked = cli_doer._git(worktree, "diff", "--name-only", "--no-renames", "-z", "HEAD")
+    untracked = cli_doer._git(worktree, "ls-files", "--others", "--exclude-standard", "-z")
+    return [path for path in (tracked + "\0" + untracked).split("\0") if path]
+
+
+def _refuse_changes_outside_footprint(
+    worktree: Path, footprint: list[str], *, already_changed: frozenset[str]
+) -> None:
+    """Refuse what Codex wrote outside ``footprint``, after putting the worktree back.
+
+    Codex edits the worktree directly, so unlike Grok's patch there is nothing to gate
+    *before* the write: the changed paths are read back and, on a violation (outside the
+    footprint, or a sensitive path the footprint does not name), the whole proposal is
+    reverted before :class:`gates.PathViolationError` is raised — a worktree the human
+    reviews, with earlier kept gains, must never carry an out-of-scope edit.
+
+    ``already_changed`` is what was dirty *before* Codex ran — the baseline evaluator's
+    own leftovers (a ``__pycache__`` the repo does not ignore), which are not Codex's
+    doing and must not abort the first iteration of a scoped climb.
+
+    Raises:
+        gates.PathViolationError: a changed path is outside ``footprint`` or sensitive.
+    """
+    codex_changed = [path for path in _changed_paths(worktree) if path not in already_changed]
+    try:
+        gates.assert_paths_allowed(codex_changed, allowed_footprint=footprint)
+    except gates.PathViolationError:
+        _revert(worktree)
+        raise
+
+
 def _propose_into_worktree(
     engine: str,
     task: str,
@@ -244,7 +296,14 @@ def _propose_into_worktree(
     Codex reads the worktree's tracked files and sends them to the vendor, so — exactly as
     :func:`cli_doer.run_codex_doer` does — the total exposed bytes are capped and those
     files are secret-scanned before every dispatch (#237). Every iteration, not just the
-    first: a kept proposal changes what the next dispatch exposes."""
+    first: a kept proposal changes what the next dispatch exposes.
+
+    Grok's assembled instruction (task + the repo's project context) is egress-, size- and
+    secret-gated before dispatch, and its patch's paths are gated before anything is
+    written: against ``footprint``, or against the whole repo when none is declared, so a
+    default run can still never write a sensitive path (``.env*``, CI config, ``.git``).
+    A declared ``footprint`` is honoured on the Codex branch too: after Codex runs, an edit
+    outside it is reverted and refused (:class:`gates.PathViolationError`)."""
     try:
         spec = get_engine(engine)
     except UnknownEngineError:
@@ -253,16 +312,24 @@ def _propose_into_worktree(
             f"{describe_registered_engines()}"
         ) from None
     if spec.transport == codex_cli.TRANSPORT:
+        codex_task = _task_with_declared_footprint(task, footprint)
         cli_doer._assert_worktree_within_wire_budget(
-            worktree, task, max_wire_bytes=max_wire_bytes
+            worktree, codex_task, max_wire_bytes=max_wire_bytes
         )
         cli_doer._assert_worktree_files_have_no_secrets(worktree, repo_root)
-        cli_doer.run_codex_in_worktree(worktree, task, model=model, timeout=timeout)
+        already_changed = frozenset(_changed_paths(worktree)) if footprint else frozenset()
+        cli_doer.run_codex_in_worktree(worktree, codex_task, model=model, timeout=timeout)
+        if footprint:
+            _refuse_changes_outside_footprint(
+                worktree, footprint, already_changed=already_changed
+            )
         return
     if spec.transport == "xai_chat_completions":
+        scope = footprint or ["."]
         instruction = patch_proposal._assemble_agentic_task(
-            task, footprint or ["."], project_context_text
+            task, scope, project_context_text
         )
+        gates.preflight(prompt=instruction, project_context_text=project_context_text)
         result = xai_agentic.run_agentic(
             instruction, root=worktree, model=model, engine_name="grok",
         )
@@ -270,8 +337,7 @@ def _propose_into_worktree(
             raise RatchetError(f"grok did not produce a patch ({result.stopped_reason})")
         proposal = patch.parse_patch(result.text)
         paths = [e.path for e in proposal.edits] + [f.path for f in proposal.new_files]
-        if footprint:
-            gates.assert_paths_allowed(paths, allowed_footprint=footprint)
+        gates.assert_paths_allowed(paths, allowed_footprint=scope)
         gates.assert_no_secrets(
             "\n".join([e.replace for e in proposal.edits] + [f.content for f in proposal.new_files])
         )
@@ -290,11 +356,27 @@ def _git(worktree: Path, *args: str) -> None:
     from hanging the loop's own commits — the human signs the real PR, not the staircase.
     A git that still hangs hits the timeout and raises ``TimeoutExpired``; the loop
     records that iteration as failed and moves on rather than stalling forever.
+
+    The engine — and, in the evaluator, code the engine wrote — has had the worktree to
+    itself by the time this runs, so git is never left to discover a repository there:
+    :func:`patch_proposal.hardened_git_argv` pins the git dir recorded when the worktree
+    was created and disables fsmonitor, hooks and the ssh command, and the environment is
+    :func:`patch_proposal.hardened_git_env` (which carries :data:`gitutil.GIT_ENV`), never
+    ``os.environ`` (#317).
+
+    Raises:
+        RatchetError: the worktree's ``.git`` was replaced. That ends the loop rather
+            than failing one iteration: git is not run, and the worktree must not be
+            handed on for review.
     """
+    try:
+        argv = patch_proposal.hardened_git_argv(worktree, "-c", "commit.gpgsign=false", *args)
+    except patch_proposal.WorktreeGitTamperedError as exc:
+        raise RatchetError(str(exc)) from exc
     subprocess.run(
-        ["git", "-C", str(worktree), "-c", "commit.gpgsign=false", *args],
+        argv,
         check=True, capture_output=True,
-        env={**os.environ, **gitutil.GIT_ENV},
+        env=patch_proposal.hardened_git_env(),
         timeout=cli_doer._GIT_TIMEOUT_SECONDS,
     )
 
@@ -343,7 +425,10 @@ def run_ratchet(
         metric_regex: capture the metric with group 1; default takes the last number.
         goal: ``"minimize"`` (default) or ``"maximize"``.
         budget: hard cap on iterations.
-        footprint: advisory/enforced scope for Grok's patch; Codex is sandbox-bounded.
+        footprint: scope of the change, enforced for both engines: Grok's patch is gated
+            before it is applied (default: the whole repo, minus sensitive paths such as
+            ``.env*``, CI config and ``.git``); Codex's edits are reverted and refused
+            when they leave it (and are otherwise bounded only by its own sandbox).
         max_wire_bytes: cap on task + tracked worktree bytes the Codex doer may expose
             per iteration (as :func:`cli_doer.run_codex_doer`).
         project_context_text: the egress-gate context; when empty it is derived from
@@ -356,7 +441,9 @@ def run_ratchet(
         RatchetError: empty task/evaluator, unknown engine, or the baseline could not be
             measured (a metric you cannot even read is not one you can climb).
         EgressBlockedError / SecretFoundError / PayloadTooLargeError: gated before any
-            engine call (the latter two also before every Codex dispatch).
+            engine call (the latter two also before every Codex dispatch and, over Grok's
+            assembled instruction, before every Grok dispatch).
+        PathViolationError: a proposal wrote outside ``footprint`` or to a sensitive path.
     """
     if not task.strip():
         raise RatchetError("task is empty")
@@ -413,7 +500,7 @@ def run_ratchet(
                     )
                 except (gates.GateError, RatchetError):
                     raise
-                except BaseException as exc:  # a doer failure is a failed experiment
+                except Exception as exc:  # a doer failure is a failed experiment; Ctrl-C is not
                     _revert(worktree)
                     note = f"proposal failed: {type(exc).__name__}"
                     steps.append(RatchetStep(i, None, False, note))

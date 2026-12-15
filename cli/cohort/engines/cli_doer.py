@@ -82,6 +82,10 @@ from cohort.engines import local_records, patch_proposal
 # in this long is stuck or looping; kill it (the worktree is cleaned up on timeout).
 _DOER_TIMEOUT_SECONDS: float = 900.0
 
+# How long to keep draining a killed process tree's output pipes. Bounded because a helper
+# that escaped the group kill (``setsid``) can hold a pipe open indefinitely.
+_POST_KILL_DRAIN_SECONDS: float = 5.0
+
 # Every git query Cohort runs around a doer is a fast, local, read-only plumbing call, so a
 # short cap is right: past this it is stalled (an NFS hang, a held index.lock), not slow.
 # Bounding these matters because they sit on paths a user is waiting on.
@@ -177,7 +181,7 @@ def _tracked_worktree_files(worktree: Path) -> list[str]:
         UnsafeWorktreeEntryError: a tracked entry is a symlink, device, FIFO or socket.
     """
     files: list[str] = []
-    for rel in local_records.tracked_paths(worktree):
+    for rel in _tracked_paths(worktree):
         if local_records.is_local_record(rel):
             continue
         try:
@@ -194,6 +198,14 @@ def _tracked_worktree_files(worktree: Path) -> list[str]:
             )
         files.append(rel)
     return files
+
+
+def _tracked_paths(worktree: Path) -> list[str]:
+    """Every path in the worktree's index — :func:`local_records.tracked_paths`, but
+    through the hardened git: the ratchet re-lists before each dispatch, after an engine
+    has already had the worktree, and ``git ls-files`` queries fsmonitor (#317)."""
+    raw = _run_hardened_git(worktree, "ls-files", "-z", text=False).stdout
+    return [os.fsdecode(rel) for rel in raw.split(b"\0") if rel]
 
 
 def _entry_kind(mode: int) -> str:
@@ -637,9 +649,29 @@ def _launch_vendor_cli(
             _kill_process_group(proc)
             # Drain whatever the tree produced before it died — on a timeout that output
             # is the only diagnostic there is.
-            stdout, stderr = proc.communicate()
+            stdout, stderr = _drain_after_kill(proc)
             raise subprocess.TimeoutExpired(cmd, timeout, output=stdout, stderr=stderr)
+        except BaseException:
+            # Ctrl-C (or any other abort) mid-run: the tree runs in its own session, so the
+            # terminal's SIGINT never reached it — kill it here or it keeps spending and
+            # writing into the worktree after Cohort has gone (#327).
+            _kill_process_group(proc)
+            _drain_after_kill(proc)
+            raise
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+
+
+def _drain_after_kill(proc: subprocess.Popen) -> tuple[str | None, str | None]:
+    """Collect a killed process's remaining output, waiting at most a bounded time.
+
+    A helper that left the process group (``setsid``) survives the group kill and can hold
+    the output pipe open forever; an unbounded ``communicate()`` would then defeat the
+    wall-clock cap (#327, RES-6). Past the bound the output is abandoned (``None``).
+    """
+    try:
+        return proc.communicate(timeout=_POST_KILL_DRAIN_SECONDS)
+    except subprocess.TimeoutExpired:
+        return None, None
 
 
 def _kill_process_group(proc: subprocess.Popen) -> None:
@@ -658,6 +690,34 @@ def _kill_process_group(proc: subprocess.Popen) -> None:
             pass
 
 
+def _run_hardened_git(
+    worktree: Path, *args: str, text: bool
+) -> subprocess.CompletedProcess:
+    """One bounded host-side git call against an engine-touched worktree.
+
+    The engine may have had the whole worktree to itself, so git is never left to discover
+    a repository there: :func:`patch_proposal.hardened_git_argv` pins the git dir recorded
+    when the worktree was created and disables every config-named command, and the
+    environment is the scrubbed :func:`patch_proposal.hardened_git_env` (#317).
+
+    Raises:
+        DoerError: the worktree's ``.git`` was replaced since it was created. Git is not
+            run, and the caller's failure path removes the worktree.
+    """
+    try:
+        argv = patch_proposal.hardened_git_argv(worktree, *args)
+    except patch_proposal.WorktreeGitTamperedError as exc:
+        raise DoerError(str(exc)) from exc
+    return subprocess.run(
+        argv,
+        capture_output=True,
+        text=text,
+        check=True,
+        env=patch_proposal.hardened_git_env(),
+        timeout=_GIT_TIMEOUT_SECONDS,
+    )
+
+
 def _git(worktree: Path, *args: str) -> str:
     """Run a read-only-ish git query inside the worktree and return stdout.
 
@@ -665,13 +725,7 @@ def _git(worktree: Path, *args: str) -> str:
     (a held ``index.lock``, an NFS hang) must not hang the CLI forever — the same rule
     ``gitutil`` and ``update`` already follow.
     """
-    return subprocess.run(
-        ["git", "-C", str(worktree), *args],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=_GIT_TIMEOUT_SECONDS,
-    ).stdout
+    return _run_hardened_git(worktree, *args, text=True).stdout
 
 
 def _footprint_violations(changed: list[str], footprint: list[str] | None) -> list[str]:
@@ -1003,8 +1057,18 @@ def _grok_sandbox_argv(worktree: Path, sandbox_home: Path, inner: list[str]) -> 
     # gives it a writable ``.grok`` of its own, and the key reaches it through the scrubbed
     # environment instead — so the engine authenticates without ever seeing the user's
     # stored credentials, settings or session history.
+    # The worktree is writable, its ``.git`` is not. A jailed process that could move
+    # ``.git`` aside and ``git init`` its own would pick the config — ``core.fsmonitor``,
+    # hooks — for any git later run there, on the host, as the user (#317). Mounted
+    # read-only AFTER the worktree bind (bwrap applies mounts in order), it can be neither
+    # renamed, removed nor rewritten from inside. ``-try`` because a directory that is not
+    # a checkout has no ``.git`` to protect; and, unlike a plain ``--ro-bind``, it is not
+    # one of the home-sourced vendor binds the ratchet's evaluator jail strips, so the
+    # protection holds when the temp dir (and so the worktree) lives under ``$HOME``.
+    dot_git = str(worktree / ".git")
     argv += [
         "--bind", str(worktree), str(worktree),  # the ONLY persistent writable path
+        "--ro-bind-try", dot_git, dot_git,
         "--chdir", str(worktree),
         "--setenv", "HOME", str(sandbox_home),
         "--",
