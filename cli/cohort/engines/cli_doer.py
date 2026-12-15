@@ -82,6 +82,10 @@ from cohort.engines import local_records, patch_proposal
 # in this long is stuck or looping; kill it (the worktree is cleaned up on timeout).
 _DOER_TIMEOUT_SECONDS: float = 900.0
 
+# How long to keep draining a killed process tree's output pipes. Bounded because a helper
+# that escaped the group kill (``setsid``) can hold a pipe open indefinitely.
+_POST_KILL_DRAIN_SECONDS: float = 5.0
+
 # Every git query Cohort runs around a doer is a fast, local, read-only plumbing call, so a
 # short cap is right: past this it is stalled (an NFS hang, a held index.lock), not slow.
 # Bounding these matters because they sit on paths a user is waiting on.
@@ -645,9 +649,29 @@ def _launch_vendor_cli(
             _kill_process_group(proc)
             # Drain whatever the tree produced before it died — on a timeout that output
             # is the only diagnostic there is.
-            stdout, stderr = proc.communicate()
+            stdout, stderr = _drain_after_kill(proc)
             raise subprocess.TimeoutExpired(cmd, timeout, output=stdout, stderr=stderr)
+        except BaseException:
+            # Ctrl-C (or any other abort) mid-run: the tree runs in its own session, so the
+            # terminal's SIGINT never reached it — kill it here or it keeps spending and
+            # writing into the worktree after Cohort has gone (#327).
+            _kill_process_group(proc)
+            _drain_after_kill(proc)
+            raise
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+
+
+def _drain_after_kill(proc: subprocess.Popen) -> tuple[str | None, str | None]:
+    """Collect a killed process's remaining output, waiting at most a bounded time.
+
+    A helper that left the process group (``setsid``) survives the group kill and can hold
+    the output pipe open forever; an unbounded ``communicate()`` would then defeat the
+    wall-clock cap (#327, RES-6). Past the bound the output is abandoned (``None``).
+    """
+    try:
+        return proc.communicate(timeout=_POST_KILL_DRAIN_SECONDS)
+    except subprocess.TimeoutExpired:
+        return None, None
 
 
 def _kill_process_group(proc: subprocess.Popen) -> None:

@@ -187,8 +187,12 @@ def _run_evaluator(
             stdout, stderr = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             cli_doer._kill_process_group(proc)
-            stdout, stderr = proc.communicate()
+            stdout, stderr = cli_doer._drain_after_kill(proc)
             raise subprocess.TimeoutExpired(cmd, timeout, output=stdout, stderr=stderr)
+        except BaseException:
+            cli_doer._kill_process_group(proc)  # Ctrl-C: never leave the evaluator running
+            cli_doer._drain_after_kill(proc)
+            raise
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
 
@@ -496,7 +500,7 @@ def run_ratchet(
                     )
                 except (gates.GateError, RatchetError):
                     raise
-                except BaseException as exc:  # a doer failure is a failed experiment
+                except Exception as exc:  # a doer failure is a failed experiment; Ctrl-C is not
                     _revert(worktree)
                     note = f"proposal failed: {type(exc).__name__}"
                     steps.append(RatchetStep(i, None, False, note))
