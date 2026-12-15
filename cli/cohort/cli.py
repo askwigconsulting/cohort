@@ -778,14 +778,22 @@ def _recompile_project(
     except UsageError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=2)
-    except (CompileError, ClobberRefused) as exc:
+    except CompileError as exc:
         typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1)
+    except ClobberRefused as exc:
+        typer.echo(f"error: {exc}", err=True)
+        typer.echo(
+            "--force does not apply to the project tier: move the file(s) aside, then re-run.",
+            err=True,
+        )
         raise typer.Exit(code=1)
 
     def human(r: dict) -> None:
         if dry_run:
             typer.echo(
-                f"recompile --project: (dry-run) would stage {len(r['staged'])} file(s); "
+                f"recompile --project: (dry-run) would stage {len(r['staged'])} file(s) · "
+                f"place {len(r['would_place'])} new · prune {len(r['would_prune'])}; "
                 f"nothing written"
             )
         else:
@@ -907,6 +915,9 @@ def recompile(
             prune_stale=True,
             fresh_dests=fresh_dests,
             fresh_ides=fresh_ides,
+            # A dry-run never writes staging, so it plans placements from the fresh
+            # in-memory results — otherwise it never shows additions (#319 M5).
+            fresh_results=results if effective_dry_run else None,
         )
     except ClobberRefused as exc:
         typer.echo(f"error: {exc}", err=True)
