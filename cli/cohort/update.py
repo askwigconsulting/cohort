@@ -21,7 +21,7 @@ import warnings
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterator, Optional
 
 from .gitutil import GIT_ENV
 from .install_model import CohortPaths
@@ -52,38 +52,18 @@ def _git(source: Path, *args: str, timeout: int = _GIT_TIMEOUT) -> tuple[Optiona
         return None, ""
 
 
-def _unquote_toml_scalar(rhs: Optional[str]) -> Optional[str]:
-    """The string value of a simple TOML scalar right-hand side, or None."""
-    if rhs is None:
-        return None
-    value = rhs.split("#", 1)[0].strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-        return value[1:-1]
-    return value or None
+class _UnreadableConfig(ValueError):
+    """The ``[update]`` table of cohort.toml cannot be read reliably. Callers fail closed
+    (warn, and keep a security setting on) rather than treat the table as unset."""
 
 
-def _read_update_config(home: Path) -> tuple[Optional[str], Optional[str]]:
-    """``(upstream_remote, upstream_branch)`` from the global ``cohort.toml``
-    ``[update]`` table, or ``(None, None)``. Never raises.
-
-    Read with the stdlib scanner rather than ``tomllib``, which is 3.11+ while this
-    project's floor is 3.10 (``requires-python``). The previous implementation imported
-    ``tomllib`` inside the ``try`` and returned ``(None, None)`` on ``ModuleNotFoundError``,
-    so on the floor the whole ``[update]`` table was silently ignored: a configured
-    upstream remote or branch did nothing, and fell back to the defaults without a word.
-    ``_require_signed`` already avoided ``tomllib`` for exactly this reason; this now
-    matches it.
-    """
-    try:
-        text = _config_text(home)
-    except Exception:  # noqa: BLE001 - present but unreadable → defaults
-        return None, None
-    if text is None:
-        return None, None
-    return (
-        _unquote_toml_scalar(_update_table_value(text, "upstream_remote")),
-        _unquote_toml_scalar(_update_table_value(text, "upstream_branch")),
-    )
+_BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
+_DECIMAL_INT = re.compile(r"[+-]?(?:0|[1-9](?:_?[0-9])*)")
+_SCALAR_TOKEN = re.compile(r"[^\s,\]}]+")
+_BASIC_ESCAPES = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+#: A pin no signing-key fingerprint can equal, standing in for a ``signed_by`` we could not read.
+_UNMATCHABLE_PIN = "<unreadable [update] signed_by>"
 
 
 def _config_text(home: Path) -> Optional[str]:
@@ -96,107 +76,373 @@ def _config_text(home: Path) -> Optional[str]:
     return cfg.read_text(encoding="utf-8")
 
 
-def _strip_toml_key_quotes(raw_key: str) -> str:
-    """Strip one layer of matching quotes from a raw TOML key token.
+def _toml_logical_lines(text: str) -> Iterator[str]:
+    """Each logical line of ``text`` with its comments removed, aware of quoting.
 
-    Valid TOML allows a quoted key (``"require_signed" = true`` or
-    ``'require_signed' = true``) as an exact synonym for the bare form. The
-    scanner in :func:`_update_table_value` must recognise both, or a config
-    that merely writes the quoted (but equally valid) spelling silently fails
-    to set a security flag like ``require_signed``."""
-    if len(raw_key) >= 2 and raw_key[0] == raw_key[-1] and raw_key[0] in "\"'":
-        return raw_key[1:-1]
-    return raw_key
+    A logical line is a table header or a ``key = value`` whose value may run over
+    several physical lines (an array, or a multi-line string). Walking the characters,
+    rather than testing a line's first and last character or splitting on ``#``, is what
+    keeps a ``#`` inside a quoted value, a bracket inside a string, a header followed by
+    a comment, and a header-lookalike inside a multi-line string from being misread.
+    Only ``\\n`` ends a line (a CR is whitespace), as in TOML. Raises
+    :class:`_UnreadableConfig` for a string or bracket that is never closed."""
+    chars: list[str] = []
+    quote = ""  # the open string's delimiter: one quote character or three; "" outside a string
+    depth = 0  # brackets and braces of the current value that are still open
+    seen_equals = False
+    i, end = 0, len(text)
+    while i < end:
+        ch = text[i]
+        if quote:
+            if ch == "\n" and len(quote) == 1:
+                raise _UnreadableConfig("a string is not closed before the end of its line")
+            if ch == "\\" and quote[0] == '"':
+                if len(quote) == 1 and text.startswith("\n", i + 1):
+                    raise _UnreadableConfig("a string is not closed before the end of its line")
+                chars.append(text[i : i + 2])
+                i += 2
+                continue
+            run = 1
+            if ch == quote[0] and len(quote) == 3:
+                while text.startswith(ch, i + run):
+                    run += 1
+            if ch == quote[0]:
+                chars.append(ch * run)
+                if run >= len(quote):
+                    quote = ""
+            else:
+                chars.append(ch)
+            i += run
+            continue
+        if ch == "#":
+            while i < end and text[i] != "\n":
+                i += 1
+            continue
+        if ch in "\"'":
+            quote = ch * 3 if text.startswith(ch * 3, i) else ch
+            chars.append(quote)
+            i += len(quote)
+            continue
+        if ch == "\n" and not depth:
+            line = "".join(chars).strip()
+            if line:
+                yield line
+            chars, seen_equals = [], False
+            i += 1
+            continue
+        if ch == "=" and not depth:
+            seen_equals = True
+        elif seen_equals and ch in "[{":
+            depth += 1
+        elif seen_equals and ch in "]}":
+            depth -= 1
+            if depth < 0:
+                raise _UnreadableConfig("a closing bracket has no opening one")
+        chars.append(" " if ch == "\n" else ch)
+        i += 1
+    if quote:
+        raise _UnreadableConfig("a string is not closed before the end of the file")
+    if depth:
+        raise _UnreadableConfig("an array or inline table is not closed before the end of the file")
+    line = "".join(chars).strip()
+    if line:
+        yield line
 
 
-def _update_table_value(text: str, key: str) -> Optional[str]:
-    """The raw right-hand side of ``key`` inside the ``[update]`` table, or None.
+class _TomlReader:
+    """A cursor over one logical TOML line, reading the subset an ``[update]`` table uses:
+    dotted keys, strings, booleans, integers, arrays and inline tables. Anything else
+    raises :class:`_UnreadableConfig` — never a guess."""
 
-    A minimal, stdlib-only line scan scoped to that one table — deliberately not
-    ``tomllib``, which is absent on Python 3.10 (the project floor) and would make
-    a security flag silently unreadable there. Enough for the simple ``key =
-    value`` lines Cohort itself writes, including a quoted key
-    (``"require_signed" = true``), which is valid TOML and must not be read as
-    absent. A line inside ``[update]`` the scanner cannot parse (no ``=``) is
-    warned about on stderr rather than silently skipped, so a typo in a
-    security-relevant table doesn't fail open without a trace. The continuation
-    lines of a multi-line array (``signed_by = [`` / ``"a",`` / ``]``) have no ``=``
-    but are valid, so they are skipped quietly; :func:`_update_array_text` reads
-    their elements."""
-    in_update = False
-    in_array = False
-    for line in text.splitlines():
-        s = line.strip()
-        if not s or s.startswith("#"):
-            continue
-        if in_array:
-            in_array = "]" not in s.split("#", 1)[0]
-            continue
-        if s.startswith("[") and s.endswith("]"):
-            in_update = s == "[update]"
-            continue
-        if not in_update:
-            continue
-        if "=" not in s:
-            warnings.warn(
-                f"cohort.toml: unparseable line in [update]: {s!r}",
-                UserWarning,
-                stacklevel=2,
-            )
-            continue
-        k, _, v = s.partition("=")
-        if _strip_toml_key_quotes(k.strip()) == key:
-            return v.strip()
-        value = v.split("#", 1)[0]
-        in_array = value.lstrip().startswith("[") and "]" not in value  # closes on a later line
+    def __init__(self, text: str, pos: int = 0) -> None:
+        self.text = text
+        self.pos = pos
+
+    def skip_space(self) -> None:
+        while self.pos < len(self.text) and self.text[self.pos] in " \t\r\n":
+            self.pos += 1
+
+    def expect(self, token: str) -> None:
+        self.skip_space()
+        if not self.text.startswith(token, self.pos):
+            raise _UnreadableConfig(f"expected {token!r} in {self.text!r}")
+        self.pos += len(token)
+
+    def finish(self) -> None:
+        self.skip_space()
+        if self.pos != len(self.text):
+            raise _UnreadableConfig(f"unexpected text after the value in {self.text!r}")
+
+    def key_path(self) -> tuple[str, ...]:
+        """A bare, quoted or dotted key such as ``update . "require_signed"``."""
+        parts = [self._key_part()]
+        while True:
+            self.skip_space()
+            if not self.text.startswith(".", self.pos):
+                return tuple(parts)
+            self.pos += 1
+            parts.append(self._key_part())
+
+    def _key_part(self) -> str:
+        self.skip_space()
+        if self.text.startswith(("'", '"'), self.pos):
+            return self.string()
+        match = _BARE_KEY.match(self.text, self.pos)
+        if match is None:
+            raise _UnreadableConfig(f"no key at position {self.pos} of {self.text!r}")
+        self.pos = match.end()
+        return match.group()
+
+    def string(self) -> str:
+        """A single-line basic (``"…"``) or literal (``'…'``) string."""
+        quote = self.text[self.pos]
+        if self.text.startswith(quote * 3, self.pos):
+            raise _UnreadableConfig("multi-line string values are not supported by this reader")
+        chars: list[str] = []
+        i = self.pos + 1
+        while i < len(self.text):
+            ch = self.text[i]
+            if ch == quote:
+                self.pos = i + 1
+                return "".join(chars)
+            if ch == "\\" and quote == '"':
+                piece, i = self._escape(i)
+                chars.append(piece)
+            else:
+                chars.append(ch)
+                i += 1
+        raise _UnreadableConfig(f"unterminated string in {self.text!r}")
+
+    def _escape(self, at: int) -> tuple[str, int]:
+        """The character a backslash escape at ``at`` stands for, and where it ends."""
+        code = self.text[at + 1 : at + 2]
+        if code in _BASIC_ESCAPES:
+            return _BASIC_ESCAPES[code], at + 2
+        width = {"u": 4, "U": 8}.get(code, 0)
+        digits = self.text[at + 2 : at + 2 + width]
+        if width and len(digits) == width and set(digits) <= _HEX_DIGITS:
+            point = int(digits, 16)
+            if point <= 0x10FFFF and not 0xD800 <= point <= 0xDFFF:
+                return chr(point), at + 2 + width
+        raise _UnreadableConfig(f"unsupported escape sequence in {self.text!r}")
+
+    def value(self) -> object:
+        self.skip_space()
+        ch = self.text[self.pos : self.pos + 1]
+        if ch in ("'", '"'):
+            return self.string()
+        if ch == "[":
+            return self._array()
+        if ch == "{":
+            return self._inline_table()
+        match = _SCALAR_TOKEN.match(self.text, self.pos)
+        if match is None:
+            raise _UnreadableConfig(f"missing value in {self.text!r}")
+        token = match.group()
+        self.pos = match.end()
+        if token in ("true", "false"):
+            return token == "true"
+        if _DECIMAL_INT.fullmatch(token):
+            return int(token.replace("_", ""))
+        raise _UnreadableConfig(f"unsupported value {token!r}")
+
+    def _array(self) -> list[object]:
+        self.pos += 1
+        items: list[object] = []
+        while True:
+            self.skip_space()
+            if self.text.startswith("]", self.pos):
+                self.pos += 1
+                return items
+            items.append(self.value())
+            self.skip_space()
+            if self.text.startswith(",", self.pos):
+                self.pos += 1
+            elif not self.text.startswith("]", self.pos):
+                raise _UnreadableConfig(f"expected ',' or ']' in {self.text!r}")
+
+    def _inline_table(self) -> dict[str, object]:
+        self.pos += 1
+        table: dict[str, object] = {}
+        self.skip_space()
+        if self.text.startswith("}", self.pos):
+            self.pos += 1
+            return table
+        while True:
+            path = self.key_path()
+            self.expect("=")
+            _assign_key(table, path, self.value())
+            self.skip_space()
+            if self.text.startswith(",", self.pos):
+                self.pos += 1
+            else:
+                self.expect("}")
+                return table
+
+
+def _assign_key(table: dict[str, object], path: tuple[str, ...], value: object) -> None:
+    """``table[path] = value``, creating the tables on the way; a key set twice is unreadable."""
+    for part in path[:-1]:
+        child = table.setdefault(part, {})
+        if not isinstance(child, dict):
+            raise _UnreadableConfig(f"{part!r} is both a value and a table")
+        table = child
+    if path[-1] in table:
+        raise _UnreadableConfig(f"{'.'.join(path)!r} is set twice")
+    table[path[-1]] = value
+
+
+def _open_table(root: dict[str, object], path: tuple[str, ...]) -> None:
+    """Make the table ``[a.b]`` exist in ``root``. Re-opening one is allowed: a second
+    ``[update]`` is invalid TOML, but reading both is safer than dropping the first."""
+    table = root
+    for part in path:
+        child = table.setdefault(part, {})
+        if not isinstance(child, dict):
+            raise _UnreadableConfig(f"{part!r} is both a value and a table")
+        table = child
+
+
+def _read_table_header(root: dict[str, object], line: str) -> Optional[tuple[str, ...]]:
+    """Open the table a header line names and return its path; None for ``[[array]]``
+    headers, whose keys are not tracked. Raises for a header it cannot read, because the
+    keys that follow it would then belong to an unknown table."""
+    is_array = line.startswith("[[")
+    reader = _TomlReader(line, 2 if is_array else 1)
+    path = reader.key_path()
+    reader.expect("]]" if is_array else "]")
+    reader.finish()
+    if not is_array:
+        _open_table(root, path)
+        return path
+    if path == ("update",):
+        raise _UnreadableConfig("[[update]] makes update an array of tables, not a table")
     return None
 
 
-def _update_array_text(text: str, key: str) -> Optional[str]:
-    """The full right-hand side of an ``[update]`` array-valued ``key``, joined
-    across physical lines when the array spans several (``key = [`` / ``"a",`` /
-    ``]``). Returns None when the key is absent from the table.
+def _scan_update_table(text: str) -> Optional[dict[str, object]]:
+    """The ``[update]`` table of cohort.toml ``text``, or None when there is none.
 
-    ``_update_table_value`` reads a single line, so a multi-line array would yield
-    just ``[`` and parse to *zero* elements — a silent fail-open for a security
-    gate like ``signed_by``. This joins the array's lines so every element is seen
-    (and an unterminated array still surfaces its elements rather than vanishing).
-    Comments are stripped per line; the pinned fingerprints Cohort matches never
-    contain ``#``. The key is matched via :func:`_strip_toml_key_quotes`, same as
-    ``_update_table_value``, so a quoted key (``"signed_by" = [...]``) is not read
-    as absent (#306)."""
-    in_update = False
-    collecting = False
-    buf: list[str] = []
-    for line in text.splitlines():
-        s = line.split("#", 1)[0].strip()  # drop comments; fingerprints have no '#'
-        if collecting:
-            buf.append(s)
-            if "]" in s:
-                return " ".join(buf)
+    The reader for Python 3.10 (the project floor), which ships no ``tomllib``, and the
+    salvage for a file ``tomllib`` rejects. For every valid spelling it supports it
+    yields what ``tomllib`` yields — headers with comments or inner spaces, quoted and
+    dotted keys, inline tables, quoted ``#``. A construct outside that subset raises
+    :class:`_UnreadableConfig` so the caller fails closed; it is never skipped — and
+    neither is a line outside ``[update]`` that is not a header or ``key = value``,
+    since it might have been the header or assignment that mattered. Only a line
+    inside ``[update]`` with no readable key is warned about and skipped (a typo
+    leaves a trace, and the table's other keys still count)."""
+    root: dict[str, object] = {}
+    table_path: Optional[tuple[str, ...]] = ()  # None inside an [[array of tables]]
+    for line in _toml_logical_lines(text):
+        if line.startswith("["):
+            table_path = _read_table_header(root, line)
             continue
-        if not s:
+        reader = _TomlReader(line)
+        try:
+            key = reader.key_path()
+            reader.expect("=")
+        except _UnreadableConfig:
+            if table_path is None or table_path[:1] != ("update",):
+                raise _UnreadableConfig(f"unparseable line {line!r}") from None
+            warnings.warn(f"cohort.toml: unparseable line in [update]: {line!r}", UserWarning)
             continue
-        if s.startswith("[") and s.endswith("]"):
-            in_update = s == "[update]"
+        if table_path is None:
             continue
-        if in_update and "=" in s:
-            k, _, v = s.partition("=")
-            if _strip_toml_key_quotes(k.strip()) == key:
-                v = v.strip()
-                if "[" not in v or "]" in v:  # scalar or single-line array — done
-                    return v
-                buf.append(v)  # array opened but not closed on this line
-                collecting = True
-    return " ".join(buf) if buf else None
+        path = table_path + key
+        if path[0] == "update":
+            value = reader.value()
+            reader.finish()
+            _assign_key(root, path, value)
+    table = root.get("update")
+    if table is not None and not isinstance(table, dict):
+        raise _UnreadableConfig("[update] is not a table")
+    return table
 
 
-def _truthy_toml(rhs: str) -> bool:
-    """A TOML boolean-ish right-hand side read as True: bare ``true`` or a common
-    truthy string. For a security opt-in, honoring a mistyped ``"true"`` fails
-    safe; silently reading it as off is the dangerous direction."""
-    v = rhs.split("#", 1)[0].strip().strip('"').strip("'").lower()
-    return v in {"true", "1", "yes", "on"}
+def _parse_update_table(text: str) -> Optional[dict[str, object]]:
+    """The ``[update]`` table of cohort.toml ``text`` as parsed values, or None when absent.
+
+    Parsed with ``tomllib`` where it exists (3.11+), so every valid spelling reads as TOML
+    defines it. On 3.10, or for a file ``tomllib`` rejects, :func:`_scan_update_table`
+    reads it instead (the latter with a warning). Raises :class:`_UnreadableConfig` when
+    the table cannot be read reliably, including a UTF-8 byte-order mark (which TOML
+    forbids, and which would otherwise hide the first header)."""
+    if text.startswith("\ufeff"):
+        raise _UnreadableConfig(
+            "the file starts with a UTF-8 byte-order mark, which TOML does not allow; "
+            "re-save it as UTF-8 without a BOM"
+        )
+    try:
+        import tomllib
+    except ImportError:  # Python 3.10: no tomllib
+        return _scan_update_table(text)
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        warnings.warn(
+            f"cohort.toml: not valid TOML ({exc}); reading its [update] table line by line",
+            UserWarning,
+        )
+        return _scan_update_table(text)
+    table = data.get("update")
+    if table is not None and not isinstance(table, dict):
+        raise _UnreadableConfig("[update] is not a table")
+    return table
+
+
+def _load_update_table(home: Path) -> Optional[dict[str, object]]:
+    """The global cohort.toml's ``[update]`` table, or None when the file or table is
+    absent. Raises when the file is present but unreadable — callers decide how to fail."""
+    text = _config_text(home)
+    return None if text is None else _parse_update_table(text)
+
+
+def _warn_update_table_unreadable(reason: Exception, consequence: str) -> None:
+    warnings.warn(
+        f"cohort.toml: cannot read the [update] table ({reason}); {consequence}",
+        UserWarning,
+    )
+
+
+def _update_string(table: dict[str, object], key: str) -> Optional[str]:
+    """``table[key]`` when it is a non-empty string; otherwise None (warning if mistyped)."""
+    value = table.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        warnings.warn(
+            f"cohort.toml: [update] {key} must be a string; ignoring it",
+            UserWarning,
+        )
+        return None
+    return value or None
+
+
+def _read_update_config(home: Path) -> tuple[Optional[str], Optional[str]]:
+    """``(upstream_remote, upstream_branch)`` from the global ``cohort.toml``
+    ``[update]`` table, or ``(None, None)``. Never raises.
+
+    A table that is present but cannot be read warns and yields the defaults, so a
+    configured upstream never silently does nothing. See :func:`_parse_update_table`
+    for how the file is read on each Python version."""
+    try:
+        table = _load_update_table(home)
+    except Exception as exc:  # noqa: BLE001 - present but unreadable → defaults, with a warning
+        _warn_update_table_unreadable(exc, "using the default upstream")
+        return None, None
+    if table is None:
+        return None, None
+    return _update_string(table, "upstream_remote"), _update_string(table, "upstream_branch")
+
+
+def _truthy_toml(value: object) -> bool:
+    """A TOML value read as an enabled flag: ``true``, or a common truthy string or
+    integer. For a security opt-in, honoring a mistyped ``"true"`` fails safe; silently
+    reading it as off is the dangerous direction."""
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {"true", "1", "yes", "on"}
 
 
 def _require_signed(home: Path) -> bool:
@@ -204,18 +450,15 @@ def _require_signed(home: Path) -> bool:
 
     Fail-closed on the control's *enablement*: a missing config reads as off (so
     clone-and-go is unchanged), but a config that exists yet cannot be read
-    returns True — a corrupt/locked cohort.toml refuses unsigned updates rather
-    than silently disabling the gate. The value is read with a stdlib scanner
-    (not tomllib), so the flag is honored on Python 3.10 too, where a tomllib
-    parse would raise and no-op the gate."""
+    returns True — a corrupt/locked/BOM-prefixed cohort.toml refuses unsigned updates
+    (with a warning saying why) rather than silently disabling the gate. See
+    :func:`_parse_update_table` for how the value is read on each Python version."""
     try:
-        text = _config_text(home)
-    except Exception:  # noqa: BLE001 - present but unreadable (perms/encoding) → fail closed
+        table = _load_update_table(home)
+    except Exception as exc:  # noqa: BLE001 - present but unreadable → fail closed
+        _warn_update_table_unreadable(exc, "treating require_signed as set")
         return True
-    if text is None:
-        return False  # no config at all → off
-    rhs = _update_table_value(text, "require_signed")
-    return _truthy_toml(rhs) if rhs is not None else False
+    return table is not None and _truthy_toml(table.get("require_signed"))
 
 
 def _commit_is_signed(source: Path, sha: str) -> bool:
@@ -250,20 +493,29 @@ def _signed_by(home: Path) -> list[str]:
     key fingerprints — an SSH ``SHA256:…`` fingerprint (``ssh-keygen -lf key.pub``)
     or a full GPG fingerprint. Given as a TOML array of strings, single- or
     multi-line: ``signed_by = ["SHA256:abc…", "SHA256:def…"]``. A non-empty list
-    implies ``require_signed``. Read with the stdlib scanner (not tomllib, absent
-    on the 3.10 floor); an unreadable/absent config yields [] — but
-    ``require_signed`` still fail-closes there, so an unsigned tip is refused
-    regardless."""
+    implies ``require_signed``. A config that cannot be read at all yields [] — but
+    ``require_signed`` fail-closes there, so an unsigned tip is refused regardless.
+    A ``signed_by`` that is present but not strings is an attempt to pin that must not
+    read as "no pins": it yields a pin no key can match, so every update is refused
+    until it is fixed."""
     try:
-        text = _config_text(home)
-    except Exception:  # noqa: BLE001 - unreadable; require_signed still refuses unsigned
+        table = _load_update_table(home)
+    except Exception as exc:  # noqa: BLE001 - unreadable; require_signed still refuses unsigned
+        _warn_update_table_unreadable(exc, "no signers are pinned")
         return []
-    if text is None:
+    raw = table.get("signed_by") if table is not None else None
+    if raw is None:
         return []
-    rhs = _update_array_text(text, "signed_by")
-    if rhs is None:
-        return []
-    return [a or b for a, b in re.findall(r'"([^"]*)"|\'([^\']*)\'', rhs) if (a or b).strip()]
+    entries = raw if isinstance(raw, list) else [raw]
+    pins = [entry for entry in entries if isinstance(entry, str)]
+    if len(pins) != len(entries):
+        warnings.warn(
+            "cohort.toml: [update] signed_by must be a string or a list of strings; "
+            "refusing every signer until it is fixed",
+            UserWarning,
+        )
+        return [_UNMATCHABLE_PIN]
+    return [pin for pin in pins if pin.strip()]
 
 
 def _signing_key_fingerprints(raw: str) -> set[str]:
