@@ -71,6 +71,25 @@ While Cohort is pre-1.0, a minor bump may include breaking changes.
   than 65 characters before the separator are no longer matched.
 
 ### Security
+- **A jailed engine can no longer make the host's git run its code (#317).** The Grok doer and
+  the ratchet evaluator bind the whole engine worktree read-write, `.git` included, so a jailed
+  process could move `.git` aside, `git init` its own and set `core.fsmonitor`; the host's next
+  `git add`, `ls-files`, commit or reset then ran that command as the user. The worktree's real git
+  dir is now pinned when the worktree is created, every host-side git call names it explicitly with
+  fsmonitor, hooks and `sshCommand` disabled and a scrubbed environment, and git refuses to run once
+  the `.git` pointer differs from the pinned bytes. The Grok jail also mounts `.git` read-only.
+- **A default `engine ratchet` run is gated like a scoped one (#323).** Without `--footprint` the
+  Grok patch skipped the path gate, so it could write `.env.example`, CI workflows or the `.git`
+  pointer, and only the task text was secret-scanned. The patch is now gated against the whole repo
+  minus sensitive paths, and the assembled instruction, with the repo's project context, goes
+  through the egress, size and secret preflight before dispatch. `--footprint` is now enforced on
+  the Codex branch too: its edits are read back, and anything outside the footprint is reverted and
+  refused. A refused path is a clean CLI error.
+- **Ctrl-C now stops the ratchet and its vendor CLI (#327).** The proposal phase caught
+  `BaseException`, so an interrupt was recorded as a failed experiment and the loop kept spending
+  budget, and an interrupted doer or evaluator left an orphan writing into the worktree. The
+  interrupt propagates, the child's process group is killed on any abort, and the drain after a
+  kill is bounded so a helper that called `setsid` cannot defeat the wall-clock cap.
 - **An explicit project context can no longer override a repo's own egress opt-out
   (#229).** A non-empty `project_context_text` used to replace `.cohort/project_context.md`,
   so a caller passing allow-marked text shipped a repo that had opted out. Both are now
