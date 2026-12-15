@@ -66,6 +66,12 @@ While Cohort is pre-1.0, a minor bump may include breaking changes.
 - **The engine jail hides the cert trees' private subtrees (#236).** `/etc/ssl` and
   `/etc/pki` are bound for TLS; every `private`/`entitlement` directory under them (e.g.
   Fedora's akmods module-signing key) is now covered by an empty tmpfs.
+- **A failed push in `my-office sync` no longer lets a pulled hook go live (#318).** The pulled
+  gated artifacts (hooks, memory, skills, agents) were recorded for quarantine only after the push,
+  so a rejected push skipped the record, the next sync measured an empty range, and the next
+  recompile placed the pulled hook into the IDE settings. The delta is now recorded right after the
+  fast-forward, before anything that can fail. If recording itself fails, the pull is rewound so
+  nothing unrecorded stays on disk, and re-running sync records it.
 
 ## [0.18.0] — 2026-09-28 · Audit r5 hardening
 
