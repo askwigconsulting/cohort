@@ -258,9 +258,23 @@ _SECRET_KEYWORDS: tuple[str, ...] = (
 # unchanged — a value still needs >=6 characters to count, and a credential longer than
 # the cap is a key block or a token with its own high-signal rule above; only the digest
 # of such an oversized value would differ, since the digest covers the capped prefix.
+#
+# The identifier is bounded for the same reason (#322): `-` is both an identifier
+# character and a `\b` boundary, so on one unbroken line of `[A-Za-z0-9_-]` with interior
+# hyphens (`a-a-a-...`, a single-line base64url blob) every hyphen started a candidate
+# whose identifier ran to the end of the line before failing to find a separator —
+# O(n^2): 40 KB took 21 s, and the egress preflight scans every tracked file. At 65
+# characters (a start character plus 64, as `_QUOTED_ASSIGNMENT_RE` allows) a failed
+# candidate costs a constant. A credential name is matched from the first boundary that
+# puts it within 65 characters of its separator, so a secret trailing a long hyphenated
+# line is still found. What is no longer reached is a name whose keyword lies outside the
+# last 65 characters before the separator (or, with no hyphen boundary in that window, any
+# name over 65 characters) — no real credential name approaches that.
 _MAX_ASSIGNMENT_VALUE_CHARS = 256
+_MAX_ASSIGNMENT_IDENTIFIER_TAIL_CHARS = 64
 _ASSIGNMENT_RE = re.compile(
-    r"\b([A-Za-z_][A-Za-z0-9_\-]*)['\"]?[ \t]*([:=])[ \t]*['\"]?"
+    rf"\b([A-Za-z_][A-Za-z0-9_\-]{{0,{_MAX_ASSIGNMENT_IDENTIFIER_TAIL_CHARS}}})"
+    r"['\"]?[ \t]*([:=])[ \t]*['\"]?"
     rf"([^\s'\"]{{6,{_MAX_ASSIGNMENT_VALUE_CHARS}}})",
 )
 
