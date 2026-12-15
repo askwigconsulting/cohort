@@ -552,8 +552,14 @@ def test_my_office_sync_honours_the_global_dry_run(home: Path, sealed: None):
 
 @pytest.fixture()
 def installed(home: Path, source: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A healthy global install of the claude adapter, in-process."""
+    """A healthy global install of the claude adapter, in-process.
+
+    ``COHORT_SOURCE`` pins ``status`` to the test's own source copy (#328). Without it,
+    ``resolve_source_lenient`` infers the developer's checkout from the package path, and
+    an uncommitted ``canonical/`` edit or an unpushed commit there flips status to exit 1.
+    """
     monkeypatch.setenv("COHORT_ADAPTERS_DIR", str(source / "adapters"))
+    monkeypatch.setenv("COHORT_SOURCE", str(source))
     result = runner.invoke(app, ["recompile", "--ide", "claude", "--source", str(source)])
     assert result.exit_code == 0, result.output
     return home
