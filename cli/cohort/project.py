@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from .executor import apply, preflight, reverse_full
+from .executor import apply, assert_backup_ops_contained, backups_dir_for, preflight, reverse_full
 from .filelock import LockTimeout, file_lock
 from .frontmatter import dump_frontmatter
 from .install_model import CohortPaths, Op, OpType
@@ -646,10 +646,16 @@ def do_deinit(
     if manifest is None:
         return {"action": "deinit", "nothing": True}
     if dry_run:
+        # Refuse exactly what the real run refuses (an unsafe backup path) before listing it.
+        assert_backup_ops_contained(manifest.ops, paths)
+        backups_dir = backups_dir_for(paths, manifest.install_id)
         would = [
             {"op": o.op, "dest": o.dest, "action": "keep" if (o.preserve and not purge) else "remove"}
             for o in manifest.ops
         ]
+        if backups_dir.exists():
+            # reverse_full deletes the whole backups/<install_id>/ tree outside the op model.
+            would.append({"op": "rmtree", "dest": str(backups_dir), "action": "remove"})
         if purge and paths.cohort_home.exists():
             # The purge also deletes the whole `.cohort/` tree (below), which is not a
             # manifest op — without this line the preview would hide the biggest removal.

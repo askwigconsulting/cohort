@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import uuid
 from contextlib import contextmanager
@@ -23,6 +24,37 @@ from .install_model import Op
 def new_install_id() -> str:
     """Generate a fresh install id (patchable in tests for determinism)."""
     return uuid.uuid4().hex[:12]
+
+
+# A bare slug: what :func:`new_install_id` emits (12 hex chars) plus the hyphen and underscore
+# the hand-written ids in older manifests and tests use. No separator, dot, colon or NUL can
+# appear, so the id can never be absolute, drive-qualified, UNC, or climb out with ``..``.
+_INSTALL_ID_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+
+
+class InvalidInstallIdError(ValueError):
+    """An ``install_id`` is not a bare slug, so it cannot safely name a directory.
+
+    The id is joined onto ``state/backups`` and the result is ``rmtree``'d on a full
+    reverse. ``Path`` joining lets an absolute id replace the base entirely and ``..`` climb
+    out of it, so an id read from a manifest a hostile repository committed could point a
+    delete at any directory the user owns (audit r6, M8 / #320).
+    """
+
+
+def validate_install_id(install_id: object) -> str:
+    """Return ``install_id`` unchanged if it is a bare slug, else raise.
+
+    Raises:
+        InvalidInstallIdError: not a string, empty, longer than 64 characters, or containing
+            anything but ``[A-Za-z0-9_-]`` (so no path separator, ``.``, ``:`` or NUL).
+    """
+    if not isinstance(install_id, str) or _INSTALL_ID_SLUG.fullmatch(install_id) is None:
+        raise InvalidInstallIdError(
+            f"install_id {install_id!r} is not a bare slug (1-64 characters of "
+            f"letters, digits, '-' and '_')"
+        )
+    return install_id
 
 
 def now_iso() -> str:
@@ -61,7 +93,7 @@ class Manifest:
     def from_dict(cls, data: dict[str, Any]) -> "Manifest":
         roster = data.get("roster")
         return cls(
-            install_id=data["install_id"],
+            install_id=validate_install_id(data["install_id"]),
             created_at=data["created_at"],
             mode=data.get("mode", "link"),
             ides=list(data.get("ides", [])),
@@ -122,12 +154,22 @@ def load_manifest(path: Path) -> Optional[Manifest]:
             JSON, truncated, or missing required keys. Previously this surfaced as a raw
             ``JSONDecodeError``/``KeyError`` traceback out of whichever command happened
             to touch it (audit r3, H3); it is now a typed, fail-closed error that names
-            the file and the recovery, including the ``.json.bak`` written beside it.
+            the file and the recovery, including the ``.json.bak`` written beside it. Also
+            raised, with its own message, when ``install_id`` is not a bare slug — a manifest
+            Cohort never wrote must not pick which directory a reverse deletes (audit r6, M8).
     """
     if not path.exists():
         return None
     try:
         return Manifest.from_dict(json.loads(path.read_text(encoding="utf-8")))
+    except InvalidInstallIdError as exc:
+        raise ManifestCorruptError(
+            f"{path} has an unsafe install_id: {exc}. Cohort never writes one, so the file "
+            f"was edited or did not come from a local `cohort init` — if it is tracked in "
+            f"git (`git ls-files .cohort/state`) it arrived with the repository. Cohort "
+            f"refuses to read it rather than risk deleting the wrong directory; inspect it "
+            f"and remove it by hand, then re-run `cohort init`."
+        ) from exc
     except (ValueError, KeyError, TypeError, OSError, UnicodeDecodeError) as exc:
         backup = path.with_suffix(".json.bak")
         recovery = (
