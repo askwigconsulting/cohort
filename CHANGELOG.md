@@ -83,6 +83,12 @@ While Cohort is pre-1.0, a minor bump may include breaking changes.
   repo that committed a marker as a symlink got the link's target overwritten, or created. Markers
   are now written to a private staging directory and moved into place, which replaces the link
   itself, and reads no longer follow one.
+- **Withholding a hook now removes it from the IDE settings (#329).** Withholding drops a gated
+  hook at compile time, and with no hook left no settings merge was staged, so hooks Cohort had
+  already merged kept running; a hook on an event no surviving hook used also stayed, and its
+  ownership tag was dropped, so `uninstall` left it too. `office review --reset --all` followed by
+  a recompile now removes every recorded Cohort hook entry. Only entries whose recorded content
+  hash matches are removed; hooks you wrote yourself stay.
 - **The engine jail hides the cert trees' private subtrees (#236).** `/etc/ssl` and
   `/etc/pki` are bound for TLS; every `private`/`entitlement` directory under them (e.g.
   Fedora's akmods module-signing key) is now covered by an empty tmpfs.
