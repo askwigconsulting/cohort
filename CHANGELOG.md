@@ -45,6 +45,14 @@ While Cohort is pre-1.0, a minor bump may include breaking changes.
   five-axis review. The three-persona go/no-go with a rollback plan has no replacement.
 
 ### Fixed
+- **`recompile --project` refuses before it stages, and its dry-run predicts the real run (#319).**
+  A foreign file at a placement destination used to be found only after staging was rebuilt, so in
+  link mode the new content was already live although the command exited 1, and `--force` does not
+  apply to the project tier. The clobber check now runs first, from the in-memory compile. The
+  dry-run raises the same refusal and reports what it would place and prune, and the global
+  `recompile --dry-run` now lists the additions the real run would make. Hand-deleting the last
+  project specialist now prunes its placement; a missing or unreadable `canonical/` still never
+  wipes the tier.
 - **Project commands no longer act on the global install when run from `$HOME`.** With no `.git`
   above the working directory, the "project" resolved to `$HOME`, whose `.cohort/` and `.claude/`
   are the global install. `deinit --purge` there deleted `~/.cohort`, including the personal layer
@@ -63,6 +71,18 @@ While Cohort is pre-1.0, a minor bump may include breaking changes.
   so a caller passing allow-marked text shipped a repo that had opted out. Both are now
   judged separately; either one can opt the repo out. Covers the codex, grok and ratchet
   paths.
+- **A tracked manifest can no longer steer `cohort deinit` into deleting another directory
+  (#320).** `deinit` ran `rmtree` on `backups/<install_id>` with the id read from the project
+  manifest, and an absolute id replaces the base under `Path` joining, so a hostile repo that
+  force-tracked `.cohort/state/manifest.json` could delete any directory the user owns. The id must
+  now be a bare slug when the manifest loads and where the path is built, and every recorded backup
+  path must resolve inside the backups root before anything is reversed. `deinit --dry-run` lists
+  the backups removal and refuses the same manifests the real run refuses.
+- **A symlinked hook marker can no longer overwrite a file the user owns (#321).** The
+  session-recall, staleness and working-capture hooks wrote their markers with `write_text`, so a
+  repo that committed a marker as a symlink got the link's target overwritten, or created. Markers
+  are now written to a private staging directory and moved into place, which replaces the link
+  itself, and reads no longer follow one.
 - **The engine jail hides the cert trees' private subtrees (#236).** `/etc/ssl` and
   `/etc/pki` are bound for TLS; every `private`/`entitlement` directory under them (e.g.
   Fedora's akmods module-signing key) is now covered by an empty tmpfs.
