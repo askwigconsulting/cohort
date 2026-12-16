@@ -10,10 +10,12 @@ from __future__ import annotations
 import os
 import re
 import sys
+import tempfile
+from collections.abc import Sequence
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Optional, TextIO
+from typing import TYPE_CHECKING, Any, Optional, TextIO
 
 from .executor import (
     ClobberRefused,
@@ -30,6 +32,7 @@ from .install_model import (
     GLOBAL_IDE,
     IDE_VALUES,
     IDES,
+    ClassifiedOp,
     CohortPaths,
     Op,
     OpOutcome,
@@ -38,6 +41,9 @@ from .install_model import (
     resolve_mode,
 )
 from .manifest import Manifest, load_manifest, manifest_lock, new_install_id, now_iso
+
+if TYPE_CHECKING:
+    from .compile import CompileResult
 
 
 class UsageError(Exception):
@@ -159,6 +165,65 @@ def adapter_ops(ides: list[str], paths: CohortPaths, source: Path, mode: str) ->
     return ops
 
 
+def _rebase(path: Optional[str], old_root: Path, new_root: Path) -> Optional[str]:
+    """``path`` moved from under ``old_root`` to the same place under ``new_root``."""
+    if path is None:
+        return None
+    return str(new_root / Path(path).relative_to(old_root))
+
+
+def _preflight_fresh(
+    paths: CohortPaths,
+    results: list[CompileResult],
+    mode: str,
+    manifest: Optional[Manifest],
+    force: bool,
+    leading_ops: Sequence[Op] = (),
+) -> Preflight:
+    """Preflight the ops in-memory compile ``results`` would place — without staging them.
+
+    A real recompile writes staging and then plans from it; doing that before the
+    clobber check would already change what link-mode placements serve (#319). Here
+    each result is rendered into a throwaway staging tree under the system temp dir
+    and scanned exactly as ``scan_staging_ops`` scans the real one, so the plan is the
+    one the real run builds after ``write_staging``. Dests and LINK srcs are rebased
+    onto ``paths`` (a link is classified by its target path); COPY/MERGE ops keep
+    reading their *content* from the throwaway tree, because the real staging still
+    holds the previous compile. The returned classification names the real staging
+    srcs. ``leading_ops`` (e.g. the global canonical ops) are classified first, as-is.
+    """
+    from .compile import scan_staging_ops  # lazy: avoid import cycle
+
+    real_ops: list[Op] = []
+    content_ops: list[Op] = []
+    with tempfile.TemporaryDirectory(prefix="cohort-plan-") as tmp:
+        shadow = CohortPaths(Path(tmp))
+        for result in results:
+            root = shadow.compiled_ide(result.ide)
+            root.mkdir(parents=True)
+            for sf in result.staged:
+                staged = root / sf.staged_rel
+                staged.parent.mkdir(parents=True, exist_ok=True)
+                staged.write_bytes(sf.content)
+            for op in scan_staging_ops(shadow, result.ide, mode):
+                real = replace(
+                    op,
+                    dest=_rebase(op.dest, shadow.base, paths.base),
+                    src=_rebase(op.src, shadow.compiled, paths.compiled),
+                )
+                real_ops.append(real)
+                reads_content = op.op in (OpType.COPY.value, OpType.MERGE.value)
+                content_ops.append(replace(real, src=op.src) if reads_content else real)
+        pf = preflight(list(leading_ops) + content_ops, manifest, force)
+    lead = len(leading_ops)
+    classified = pf.classified[:lead] + [
+        ClassifiedOp(op=real, status=c.status, reason=c.reason)
+        for real, c in zip(real_ops, pf.classified[lead:])
+    ]
+    clobbers = [] if force else [c for c in classified if c.status == OpStatus.CLOBBER]
+    return Preflight(classified=classified, clobbers=clobbers)
+
+
 def _existing_global_mode(existing, paths: CohortPaths) -> Optional[str]:
     """The op type already recorded for the shared canonical artifact, if any."""
     if existing is None:
@@ -272,6 +337,7 @@ def do_install(
     prune_stale: bool = False,
     fresh_dests: Optional[set[str]] = None,
     fresh_ides: Optional[set[str]] = None,
+    fresh_results: Optional[list[CompileResult]] = None,
 ) -> InstallReport:
     """Plan and (unless dry-run) apply an install. Raises ClobberRefused/exit 1.
 
@@ -284,6 +350,9 @@ def do_install(
     in-memory results, so a dry-run plans correctly without writing staging);
     ``fresh_ides`` limits pruning to IDEs that actually recompiled to non-empty
     output, so a compile that yields nothing for an IDE never wipes it.
+    ``fresh_results`` (dry-run only) are the caller's in-memory compile results: the
+    dry-run plans the IDE placements from them instead of from the on-disk staging a
+    dry-run never rewrites, so it lists the additions the real run would make (#319).
     """
     paths = CohortPaths(home)
     # #215: the load→apply→persist cycle below must be one atomic unit against a
@@ -297,7 +366,8 @@ def do_install(
     guard = manifest_lock(paths.manifest) if paths.manifest.parent.exists() else nullcontext()
     with guard:
         return _do_install(
-            paths, selection, mode, force, source, dry_run, prune_stale, fresh_dests, fresh_ides
+            paths, selection, mode, force, source, dry_run, prune_stale, fresh_dests, fresh_ides,
+            fresh_results,
         )
 
 
@@ -311,6 +381,7 @@ def _do_install(
     prune_stale: bool,
     fresh_dests: Optional[set[str]],
     fresh_ides: Optional[set[str]],
+    fresh_results: Optional[list[CompileResult]],
 ) -> InstallReport:
     """The ``do_install`` cycle body. The caller owns the manifest lock (see
     ``do_install``), so this must never re-acquire it — ``manifest_lock`` is not
@@ -322,16 +393,26 @@ def _do_install(
     # a mode conversion is a deliberate uninstall+reinstall, not an add-IDE side
     # effect).
     global_mode = _existing_global_mode(existing, paths) or mode
-    plan = build_global_plan(paths, source, global_mode) + adapter_ops(
-        selection, paths, source, mode
-    )
-    pf = preflight(plan, existing, force)
+    global_plan = build_global_plan(paths, source, global_mode)
+    plan_from_results = dry_run and fresh_results is not None
+    plan: list[Op] = []  # only the real (staging-backed) path applies a plan
+    if plan_from_results:
+        pf = _preflight_fresh(paths, fresh_results or [], mode, existing, force, global_plan)
+    else:
+        plan = global_plan + adapter_ops(selection, paths, source, mode)
+        if prune_stale:
+            plan += _hookless_merge_ops(existing, plan, fresh_ides or set(selection))
+        pf = preflight(plan, existing, force)
     if pf.clobbers and not force:
         raise ClobberRefused(pf.clobbers)
 
     merged = merge_ides(existing.ides if existing else [], selection)
-    staging_missing = [ide for ide in selection if not paths.compiled_ide(ide).exists()]
-    planned = fresh_dests if fresh_dests is not None else {op.dest for op in plan}
+    # A recompile stages every selected IDE before it installs, so a dry-run planned
+    # from its results has no missing staging to report.
+    staging_missing = [] if plan_from_results else [
+        ide for ide in selection if not paths.compiled_ide(ide).exists()
+    ]
+    planned = fresh_dests if fresh_dests is not None else {c.op.dest for c in pf.classified}
     stale = (
         _stale_placed_ops(existing, planned, fresh_ides or set(selection), paths)
         if prune_stale else []
@@ -403,6 +484,30 @@ def _stale_placed_ops(
     ]
 
 
+def _hookless_merge_ops(existing: Optional[Manifest], plan: list[Op], prune_ides: set[str]) -> list[Op]:
+    """Removal-only merge ops for key-merged files (``settings.json``) whose fresh
+    compile staged no hook fragment but where Cohort still owns entries (#329).
+
+    A compile that withholds (or drops) every hook stages no payload, so no merge op
+    is planned and the hooks merged earlier would keep running. Each returned op has
+    no ``src``: the executor merges an empty fragment, removing only the entries
+    whose content hash the manifest recorded — user-authored hooks stay. Limited to
+    ``prune_ides`` (IDEs that recompiled to real output), like stale placements.
+    """
+    if existing is None:
+        return []
+    planned_merges = {o.dest for o in plan if o.op == OpType.MERGE.value}
+    return [
+        Op(OpType.MERGE.value, o.ide, o.dest, strategy="json")
+        for o in existing.ops
+        if o.op == OpType.MERGE.value
+        and o.strategy == "json"
+        and o.tags
+        and o.ide in prune_ides
+        and o.dest not in planned_merges
+    ]
+
+
 def _remove_stale_placed(stale: list[Op], manifest: Manifest, paths: CohortPaths) -> list[OpOutcome]:
     """Reverse the stale slice (ownership-checked, LIFO) and drop only the ops it
     actually acted on. An op whose reversal was *skipped* (a user re-pointed link
@@ -424,19 +529,23 @@ def do_install_project(
     ``<repo>/.claude/`` via the project manifest — reversible, and isolated from the
     global office (the executor's base is the repo, never ``$HOME``).
 
-    With ``dry_run`` the tier is rendered in memory only: nothing is staged, placed,
-    pruned or refreshed, and the report lists what *would* be staged (no ``applied`` /
-    ``pruned`` counts, since nothing was applied).
+    With ``dry_run`` the tier is rendered in memory only and run through the same
+    preflight and prune planning as a real run: nothing is staged, placed, pruned or
+    refreshed, a foreign file at a destination raises the same ``ClobberRefused``, and
+    the report lists ``would_place`` / ``would_prune`` dests (#319).
 
     Claude-only for now (the project tier hardcodes claude, like ``add-specialist``).
     ``project_tier=True`` disables office-directory injection (no project
     generalist) and the CLAUDE.md memory merge — that managed block is owned by
     ``cohort init`` (the ``@import`` of ``project_context.md``). Mirrors
-    ``do_install``'s discipline: preflight-refuse before any mutation, and prune
-    placements the fresh compile no longer produces (only when it produced
-    something — an empty compile never wipes the tier). Refuses to run while
-    unmigrated pre-unification sources sit in ``.cohort/agents/``: rebuilding
-    staging without compiling them would dangle their placed links.
+    ``do_install``'s discipline: preflight-refuse before any mutation (staging
+    included — in link mode a rebuilt staging tree is already live), and prune
+    placements the fresh compile no longer produces. A *missing* ``canonical/``
+    never wipes the tier (nothing is compiled, staged or pruned) and an unreadable
+    one is refused; a present, fully read ``canonical/`` is authoritative even when
+    it compiles to nothing, so hand-deleting the last specialist prunes it. Refuses
+    to run while unmigrated pre-unification sources sit in ``.cohort/agents/``:
+    rebuilding staging without compiling them would dangle their placed links.
     """
     from .compile import (  # lazy: avoid import cycle
         compile_ide,
@@ -455,36 +564,56 @@ def do_install_project(
             f"unmigrated project specialists in .cohort/agents/ ({names}) — run "
             f"`git mv .cohort/agents/<name>.md .cohort/canonical/agents/<name>.md` first"
         )
-    if not (ppaths.cohort_home / "canonical").exists():
+    canonical = ppaths.cohort_home / "canonical"
+    if not canonical.exists():
+        if dry_run:
+            return {"action": "project-recompile", "dry_run": True, "ide": "claude",
+                    "staged": [], "would_place": [], "would_prune": []}
         return {"action": "project-recompile", "ide": "claude", "staged": [], "applied": 0}
+    _assert_source_readable(canonical)
 
     ide = "claude"
     mode = mode or resolve_mode(False)  # Windows-safe default (copy without symlink rights)
     result = compile_ide(ppaths.cohort_home, ide, scope="project", project_tier=True)
+    fresh_dests = planned_dests(ppaths, [result])
     if dry_run:
+        manifest = load_manifest(ppaths.manifest)
+        pf = _preflight_fresh(ppaths, [result], mode, manifest, force=False)
+        if pf.clobbers:
+            raise ClobberRefused(pf.clobbers)
+        stale = _stale_placed_ops(manifest, fresh_dests, {ide}, ppaths)
         return {
             "action": "project-recompile",
             "dry_run": True,
             "ide": ide,
             "staged": [s.staged_rel for s in result.staged],
+            "would_place": [c.op.dest for c in pf.classified if c.status == OpStatus.APPLY],
+            "would_prune": [
+                o.dest for o in stale if o.op in (OpType.LINK.value, OpType.COPY.value)
+            ],
             "scope_filtered": result.scope_filtered,
             "doers": _project_doers(ppaths),
         }
+    # Preflight BEFORE staging (#319 M1): link-mode placements serve the staging tree,
+    # so rebuilding it ahead of a refusal would already publish the new content.
+    with manifest_lock(ppaths.manifest):
+        pf = _preflight_fresh(ppaths, [result], mode, load_manifest(ppaths.manifest), force=False)
+    if pf.clobbers:
+        raise ClobberRefused(pf.clobbers)
     write_staging(ppaths, result)
     plan = scan_staging_ops(ppaths, ide, mode)
     # #215: guard the load→apply→persist cycle so a concurrent project recompile
     # can't lose op records (a placed file with no reversal entry). ``state/`` exists
     # here (the ``manifest.exists()`` check above raised otherwise), so this is
     # always the racy (b) path. The lock is released before the ``refresh_*`` calls
-    # below, which each take it themselves — it is not reentrant.
+    # below, which each take it themselves — it is not reentrant. The preflight is
+    # re-run under the lock: it is the authority (a file may have appeared since).
     with manifest_lock(ppaths.manifest):
         manifest = load_manifest(ppaths.manifest)
         pf = preflight(plan, manifest, force=False)
         if pf.clobbers:
             raise ClobberRefused(pf.clobbers)
-        stale = _stale_placed_ops(
-            manifest, planned_dests(ppaths, [result]), {ide} if result.staged else set(), ppaths
-        )
+        stale = _stale_placed_ops(manifest, fresh_dests, {ide}, ppaths)
         outcomes = apply(plan, ppaths, manifest, force=False)
         stale_outcomes = _remove_stale_placed(stale, manifest, ppaths)
         manifest.persist(ppaths.manifest)
@@ -512,6 +641,25 @@ def do_install_project(
         # surface it (and flag Bash, arbitrary execution) so it's never a surprise.
         "doers": _project_doers(ppaths),
     }
+
+
+def _assert_source_readable(root: Path) -> None:
+    """Refuse a source tree that cannot be fully listed.
+
+    Discovery walks ``root`` with ``os.walk``, which silently skips a directory it
+    cannot read — an unreadable ``agents/`` would compile to nothing and the recompile
+    would then prune (and unstage) every placed specialist. Unreadable is not
+    "deliberately emptied", so it is a compile error instead (#319 M3).
+    """
+    from .compile import CompileError  # lazy: avoid import cycle
+
+    def refuse(err: OSError) -> None:
+        raise CompileError(f"cannot read the project source {err.filename}: {err.strerror}")
+
+    if not root.is_dir():
+        raise CompileError(f"cannot read the project source {root}: not a directory")
+    for _ in os.walk(root, onerror=refuse):
+        pass
 
 
 def _project_doers(ppaths: CohortPaths) -> list[dict[str, Any]]:

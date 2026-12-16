@@ -152,7 +152,13 @@ def merge_hooks(
     hooks = new.setdefault("hooks", {})
     owned: list[dict] = []
     skipped = 0
-    for event, canon_entries in fragment.get("hooks", {}).items():
+    canon_by_event: dict[str, list] = dict(fragment.get("hooks", {}))
+    # An event we placed entries on before but the fragment no longer mentions
+    # (its last hook was withheld or removed) is walked with no canonical entries,
+    # so step 1 drops our recorded entries there instead of orphaning them (#329).
+    for event in prior_by_event:
+        canon_by_event.setdefault(event, [])
+    for event, canon_entries in canon_by_event.items():
         arr = hooks.setdefault(event, [])
         prior_set = prior_by_event.get(event, set())
         canon_hashes = [entry_hash(e) for e in canon_entries]
