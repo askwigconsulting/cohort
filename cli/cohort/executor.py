@@ -30,7 +30,7 @@ from .install_model import (
     OpStatus,
     OpType,
 )
-from .manifest import Manifest
+from .manifest import Manifest, validate_install_id
 
 
 class ClobberRefused(Exception):
@@ -55,6 +55,22 @@ class DestinationEscapesRoot(Exception):
         super().__init__(
             f"refusing to write/unlink {dest}: an ancestor symlink resolves "
             f"outside the declared install root {root}"
+        )
+
+
+class BackupEscapesRoot(Exception):
+    """Raised when a path Cohort would move or delete as backup state resolves outside the
+    backups root — a manifest that was edited or committed by someone else (audit r6, M8 /
+    #320), or a symlink planted inside ``state/backups``. Refusing keeps a reverse from
+    moving or deleting anything that Cohort did not put there."""
+
+    def __init__(self, target: Path, root: Path) -> None:
+        self.target = target
+        self.root = root
+        super().__init__(
+            f"refusing to move or delete {target!s}: it does not resolve to a location "
+            f"strictly inside the backups directory {root} — the install manifest may have "
+            f"been edited or did not come from a local `cohort init`"
         )
 
 
@@ -136,6 +152,42 @@ def _assert_dest_under_root(dest: Path, root: Path) -> None:
         raise DestinationEscapesRoot(dest, root)
 
 
+def _assert_under_backups(target: Path, paths: CohortPaths) -> None:
+    """Refuse ``target`` unless it resolves strictly inside ``paths.backups`` (M8).
+
+    Both sides are resolved (following symlinks), so ``..`` segments, an absolute path, a
+    sibling that merely shares the ``backups`` prefix, and a symlink planted inside the
+    backups tree are all refused. The backups root itself is refused too: nothing Cohort
+    records is ever *the* root.
+    """
+    root = paths.backups.resolve()
+    resolved = target.resolve()
+    if resolved == root or not resolved.is_relative_to(root):
+        raise BackupEscapesRoot(target, paths.backups)
+
+
+def assert_backup_ops_contained(ops: list[Op], paths: CohortPaths) -> None:
+    """Refuse ``ops`` outright if any backup op's recorded path resolves outside
+    ``paths.backups`` (M8). Checked for *all* ops before the first mutation, so a manifest
+    carrying one hostile entry is refused whole rather than half-reversed; a dry-run calls
+    it too, so the preview refuses exactly what the real run would."""
+    for op in ops:
+        if op.op == OpType.BACKUP.value:
+            _assert_under_backups(Path(op.backup or ""), paths)
+
+
+def backups_dir_for(paths: CohortPaths, install_id: str) -> Path:
+    """The ``backups/<install_id>`` directory a full reverse deletes — validated.
+
+    Raises:
+        InvalidInstallIdError: ``install_id`` is not a bare slug.
+        BackupEscapesRoot: the directory resolves outside ``paths.backups``.
+    """
+    target = paths.backups / validate_install_id(install_id)
+    _assert_under_backups(target, paths)
+    return target
+
+
 def _load_json(path: Path) -> dict:
     """Parse ``path`` as JSON, converting a decode failure into a clean,
     file-naming :class:`InvalidJSONError` (O4) rather than letting a raw
@@ -214,8 +266,11 @@ def _plan_merge(op: Op, prior: Optional[Op], force: bool = False) -> dict:
         plan = merge.plan_block_merge(text, desired, prior.block_hash if prior else None, force)
         plan["created"] = created
         return plan
-    # json
-    fragment = json.loads(Path(op.src).read_text(encoding="utf-8"))
+    # json — no payload (``src`` None) is a removal-only merge: the compile staged no
+    # hooks, so every entry Cohort recorded is dropped (see ``_hookless_merge_ops``).
+    fragment = (
+        json.loads(Path(op.src).read_text(encoding="utf-8")) if op.src is not None else {"hooks": {}}
+    )
     existing = _load_json(dest) if dest.exists() else {}
     new_obj, owned, skipped = merge.merge_hooks(
         existing, fragment, prior.tags if prior else None, force
@@ -291,7 +346,7 @@ def _remove_path(p: Path) -> None:
 def _backup_path(paths: CohortPaths, install_id: str, dest: Path) -> Path:
     # Mirror the absolute dest under backups/<id>/ (anchor stripped).
     rel = Path(*dest.parts[1:]) if dest.is_absolute() else dest
-    return paths.backups / install_id / rel
+    return paths.backups / validate_install_id(install_id) / rel
 
 
 def apply(
@@ -493,7 +548,11 @@ def _reverse_place_ops(
     before any unlink/write below (#276) — an ancestor symlink refuses the op
     on reverse exactly as it does on apply, rather than only guarding the
     forward direction.
+
+    Every recorded backup path must resolve inside ``paths.backups`` (M8), checked up
+    front by :func:`assert_backup_ops_contained` before anything is reversed.
     """
+    assert_backup_ops_contained(ops, paths)
     for op in reversed(ops):
         if op.op == OpType.MKDIR.value:
             continue
@@ -631,11 +690,14 @@ def reverse_full(manifest: Manifest, paths: CohortPaths, purge: bool = False) ->
     → delete the manifest → rmtree staging → rmdir-if-empty the created dirs and the
     home. ``preserve: true`` ops are skipped unless ``purge`` (P4 deinit): non-purge
     keeps team-owned content, so the home is not swept while content remains.
+
+    The ``backups/<install_id>`` target is validated first (a bare slug that resolves inside
+    ``paths.backups``), so a hostile manifest is refused before anything is reversed (M8).
     """
+    backups_dir = backups_dir_for(paths, manifest.install_id)  # refuse before any mutation
     result = ReverseResult()
     _reverse_place_ops(manifest.ops, result, paths, purge)
 
-    backups_dir = paths.backups / manifest.install_id
     if backups_dir.exists():
         shutil.rmtree(backups_dir)
     if paths.backups.exists() and not any(paths.backups.iterdir()):

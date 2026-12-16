@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from .executor import apply, preflight, reverse_full
+from .executor import apply, assert_backup_ops_contained, backups_dir_for, preflight, reverse_full
 from .filelock import LockTimeout, file_lock
 from .frontmatter import dump_frontmatter
 from .install_model import CohortPaths, Op, OpType
@@ -363,6 +363,42 @@ def _stage(stage_dir: Path, name: str, content: str) -> str:
     return str(p)
 
 
+_MARKER_READ_LIMIT = 4096  # a marker is a filename or a hash; never read more than this
+
+
+def _write_marker(marker: Path, text: str) -> None:
+    """Write a machine-local marker without ever following a link at ``marker``.
+
+    Markers live under ``.cohort/state/`` inside the repo tree, so a hostile repo can
+    commit one as a symlink to a file the user owns, and a plain ``write_text`` would
+    overwrite that target (or create it, if the link dangles). The text is staged under
+    the marker's own name in a fresh private directory beside it, then ``os.replace``
+    swaps it in: that replaces the link itself (or the previous file), never what it
+    points at, and a reader never sees a torn marker. Needs no ``O_NOFOLLOW``, so it is
+    portable to Windows.
+    """
+    with tempfile.TemporaryDirectory(dir=marker.parent, prefix=f".{marker.name}.") as staging:
+        staged = Path(staging) / marker.name
+        staged.write_text(text, encoding="utf-8")
+        os.replace(staged, marker)
+
+
+def _read_marker(marker: Path) -> str:
+    """The marker's stripped text, or ``""`` if it is absent, unreadable, or not a plain file.
+
+    A link in the marker slot is never followed (a hostile repo could aim it at something
+    huge or secret), nor is a directory or device read, and the read is capped at
+    ``_MARKER_READ_LIMIT`` bytes.
+    """
+    try:
+        if marker.is_symlink() or not marker.is_file():
+            return ""
+        with marker.open("rb") as handle:
+            return handle.read(_MARKER_READ_LIMIT).decode("utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+
+
 # --- plan building ----------------------------------------------------------
 
 
@@ -646,10 +682,16 @@ def do_deinit(
     if manifest is None:
         return {"action": "deinit", "nothing": True}
     if dry_run:
+        # Refuse exactly what the real run refuses (an unsafe backup path) before listing it.
+        assert_backup_ops_contained(manifest.ops, paths)
+        backups_dir = backups_dir_for(paths, manifest.install_id)
         would = [
             {"op": o.op, "dest": o.dest, "action": "keep" if (o.preserve and not purge) else "remove"}
             for o in manifest.ops
         ]
+        if backups_dir.exists():
+            # reverse_full deletes the whole backups/<install_id>/ tree outside the op model.
+            would.append({"op": "rmtree", "dest": str(backups_dir), "action": "remove"})
         if purge and paths.cohort_home.exists():
             # The purge also deletes the whole `.cohort/` tree (below), which is not a
             # manifest op — without this line the preview would hide the biggest removal.
@@ -722,10 +764,10 @@ def staleness_check(cwd: Path) -> Optional[str]:
     # throttle to once per UTC calendar day per machine
     today = _utc_now().strftime("%Y-%m-%d")
     marker = paths.state / ".staleness-warned"
-    if marker.exists() and marker.read_text(encoding="utf-8").strip() == today:
+    if _read_marker(marker) == today:
         return None
     if paths.state.exists():
-        marker.write_text(today, encoding="utf-8")
+        _write_marker(marker, today)
     return (
         f"cohort: project context is stale (>{_read_staleness_hours(paths):g}h since last "
         f"activity). Consider `cohort snapshot`."
@@ -838,16 +880,10 @@ def session_recall(cwd: Path, source: str) -> Optional[str]:
         return None
     newest = max(records, key=lambda p: p.stat().st_mtime)
     marker = paths.cohort_home / "state" / _RECALL_MARKER
-    already = ""
-    if marker.exists():
-        try:
-            already = marker.read_text(encoding="utf-8").strip()
-        except OSError:
-            already = ""
-    if newest.name == already:
+    if newest.name == _read_marker(marker):
         return None  # this record was already surfaced once
     marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text(newest.name, encoding="utf-8")
+    _write_marker(marker, newest.name)
     meta = _record_meta(newest)
     where = f"branch {meta['branch']}" if meta.get("branch") else "an earlier session"
     when = meta.get("timestamp", "recently")
@@ -922,12 +958,8 @@ def working_capture(cwd: Path) -> Optional[str]:
     d.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256(changed.encode("utf-8")).hexdigest()
     marker = d / _WORKING_CAPTURE_MARKER
-    if marker.exists():
-        try:
-            if marker.read_text(encoding="utf-8").strip() == digest:
-                return None  # tree unchanged since the last capture — skip the duplicate
-        except OSError:
-            pass
+    if _read_marker(marker) == digest:
+        return None  # tree unchanged since the last capture — skip the duplicate
     branch = _git(repo, "rev-parse", "--abbrev-ref", "HEAD") or "unknown"
     fm = dump_frontmatter(
         [("timestamp", now_iso()), ("branch", branch), ("kind", "auto")]
@@ -938,7 +970,7 @@ def working_capture(cwd: Path) -> Optional[str]:
     # harmless duplicate) rather than the marker recording a record that was never
     # written (a silently lost turn).
     (d / filename).write_text(f"{fm}\n## Changed\n```\n{changed}\n```\n", encoding="utf-8")
-    marker.write_text(digest, encoding="utf-8")
+    _write_marker(marker, digest)
     return f"state/{_WORKING_DIRNAME}/{filename}"
 
 
