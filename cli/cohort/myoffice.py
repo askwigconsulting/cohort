@@ -135,6 +135,28 @@ def _record_pulled_gated(
     return quarantine.add_pending(state_dir, items)
 
 
+def _undo_unrecorded_pull(my: Path, *, before: str, unborn: bool, cause: Exception) -> None:
+    """Fail closed when a pull's gated artifacts could not be recorded: always raises.
+
+    An unrecorded pull left on disk would be placed by the next recompile, and a re-run
+    sync would measure an empty range and never record it. So rewind the fast-forward
+    (``reset --merge`` keeps the user's own uncommitted and untracked files, and refuses
+    rather than overwrite them); the re-run then pulls the same commits again and records
+    them. An adopted (unborn) history has no commit to rewind to, so the user is sent to
+    the fail-closed rebuild of the pending store instead."""
+    reason = f"{type(cause).__name__}: {cause}"
+    kinds = quarantine.gated_kinds_phrase(plural=True)
+    if not unborn and _git(my, "reset", "-q", "--merge", before)[0] == 0:
+        raise MySyncError(
+            f"could not record the pulled {kinds} for review ({reason}); the pull "
+            "was undone and nothing was placed — fix the cause, then re-run sync"
+        ) from cause
+    raise MySyncError(
+        f"could not record the pulled {kinds} for review ({reason}) — before any "
+        "recompile, run `cohort my-office review --reset` to hold everything pulled"
+    ) from cause
+
+
 def do_my_sync(
     home: Path, *, remote: Optional[str] = None, dry_run: bool = False,
 ) -> dict[str, Any]:
@@ -203,27 +225,11 @@ def do_my_sync(
         pull_before, pull_unborn = before, unborn
         pulled = before != pull_after
 
-    # A real .gitignore (secret-excluding) only if the reconciled office lacks one.
-    gitignore = my / ".gitignore"
-    if not gitignore.exists():
-        gitignore.write_text(_GITIGNORE, encoding="utf-8")
-
-    # Commit local changes on top of the reconciled history (no-op commit is skipped).
-    _git(my, "add", "-A")
-    _git(my, "commit", "-q", "-m", "cohort: sync my office")  # ignores "nothing to commit"
-
-    # A failed push is FATAL too: a non-fast-forward rejection (the remote
-    # advanced between our fetch and push) or an auth/network failure must not
-    # read as success. Re-running fetches the advancing commit and retries.
-    if _git(my, "push", "--quiet", "-u", "origin", _BRANCH, timeout=30)[0] != 0:
-        raise MySyncError(
-            f"push to {safe_url} failed — the remote may have advanced; re-run sync, "
-            "or check access"
-        )
-    pushed = True
-
-    # Quarantine any gated (hook/memory/skill/agent) artifact this pull introduced BEFORE the
-    # recompile, so the recompile withholds it instead of activating it (#107). No
+    # Quarantine any gated (hook/memory/skill/agent) artifact this pull introduced NOW,
+    # right after the merge put it on disk and before anything below can fail (#318). A
+    # push rejected later used to skip the record, and the next sync's own before..after
+    # range is empty, so the pulled hook was never recorded and a recompile placed it.
+    # Recorded here, the recompile below — or any later one — withholds it (#107). No
     # pull attempted (no origin/main yet) → nothing to record.
     newly_quarantined: list[quarantine.QuarantinedArtifact] = []
     state_unreadable = False
@@ -239,6 +245,28 @@ def do_my_sync(
             # artifact), so nothing pulled activates. Signal it so the user is told
             # to run `my-office review` rather than seeing an empty quarantine list.
             state_unreadable = True
+        except Exception as exc:  # noqa: BLE001 - any unrecorded pull must not stay on disk
+            _undo_unrecorded_pull(my, before=pull_before, unborn=pull_unborn, cause=exc)
+
+    # A real .gitignore (secret-excluding) only if the reconciled office lacks one.
+    gitignore = my / ".gitignore"
+    if not gitignore.exists():
+        gitignore.write_text(_GITIGNORE, encoding="utf-8")
+
+    # Commit local changes on top of the reconciled history (no-op commit is skipped).
+    _git(my, "add", "-A")
+    _git(my, "commit", "-q", "-m", "cohort: sync my office")  # ignores "nothing to commit"
+
+    # A failed push is FATAL too: a non-fast-forward rejection (the remote
+    # advanced between our fetch and push) or an auth/network failure must not
+    # read as success. Re-running fetches the advancing commit and retries; what
+    # this sync pulled is already recorded above, so the re-run loses nothing.
+    if _git(my, "push", "--quiet", "-u", "origin", _BRANCH, timeout=30)[0] != 0:
+        raise MySyncError(
+            f"push to {safe_url} failed — the remote may have advanced; re-run sync, "
+            "or check access (anything pulled is already held for `cohort my-office review`)"
+        )
+    pushed = True
 
     # The sync itself has succeeded by here (fetch and push both raise on failure), so a
     # recompile failure must not undo it — but it must be *reported*. `recompiled: []`
