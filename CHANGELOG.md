@@ -64,6 +64,19 @@ While Cohort is pre-1.0, a minor bump may include breaking changes.
   `[update]` scanner reported each continuation line of the array as an "unparseable line"
   (six warnings per update). The pins were always read correctly; only the warning was wrong,
   and it buried the warnings meant for real typos.
+- **The `[update]` config is read with `tomllib`, so no valid spelling silently turns a setting off
+  (#324).** The hand-written scanner tested the header with `startswith("[")` and `endswith("]")`:
+  `[update] # keep releases signed` and `[ update ]` read as unset where `tomllib` reads
+  `require_signed = true`, a following `[other] # c` leaked its keys into `[update]`, and
+  `"fix#12"` read as `"fix`. `tomllib` now does the parsing where it exists. A scanner remains for
+  Python 3.10 and for a file `tomllib` rejects; it fails closed with a warning on anything it
+  cannot read, and a byte-order mark is refused by name.
+- **The secret scanner is linear on one long hyphenated line (#322).** The assignment rule's
+  identifier was unbounded and `-` is also a word boundary, so a single line of `[A-Za-z0-9_-]`
+  with interior hyphens, such as a base64url blob, was quadratic: 40 KB took 21 s, and the egress
+  preflight scans every tracked file before every dispatch. The identifier is capped at 65
+  characters, as the quoted-assignment rule already was. Credential names whose keyword sits more
+  than 65 characters before the separator are no longer matched.
 
 ### Security
 - **A jailed engine can no longer make the host's git run its code (#317).** The Grok doer and
