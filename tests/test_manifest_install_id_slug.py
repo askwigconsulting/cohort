@@ -22,6 +22,7 @@ import pytest
 from cohort import executor
 from cohort import manifest as manifest_module
 from cohort.executor import apply, reverse_full
+from cohort.install import do_uninstall
 from cohort.install_model import GLOBAL_IDE, CohortPaths, Op, OpType
 from cohort.manifest import Manifest, ManifestCorruptError, load_manifest, new_install_id
 from conftest import requires_symlinks
@@ -413,6 +414,102 @@ def test_a_forced_install_refuses_to_back_a_file_up_into_an_unsafe_install_id_di
 
     assert dest.read_text(encoding="utf-8") == "MINE\n"  # the user's file was not moved away
     assert sorted(p.name for p in decoy.iterdir()) == ["deep", "precious.txt"]  # nothing landed in it
+
+
+# --- the previews refuse what the real run refuses ----------------------------
+
+
+@pytest.mark.parametrize("selection", [None, [GLOBAL_IDE]], ids=["whole", "slice"])
+def test_uninstall_dry_run_refuses_a_backup_op_pointing_outside_the_backups_root(
+    tmp_path: Path, selection: list[str] | None
+) -> None:
+    paths, manifest, _placed = _applied_copy_manifest(tmp_path)
+    outside = tmp_path / "outside-secret.txt"
+    outside.write_text("not cohort's to move\n", encoding="utf-8")
+    manifest.ides = [GLOBAL_IDE]
+    manifest.ops.insert(
+        0,
+        Op(OpType.BACKUP.value, GLOBAL_IDE, str(paths.home / "restored.txt"), backup=str(outside)),
+    )
+    manifest.persist(paths.manifest)
+
+    with pytest.raises(executor.BackupEscapesRoot):
+        do_uninstall(paths.home, selection, dry_run=True)
+
+
+@requires_symlinks
+def test_uninstall_dry_run_refuses_a_backups_dir_that_links_out_of_the_backups_root(
+    tmp_path: Path,
+) -> None:
+    paths, manifest, _placed = _applied_copy_manifest(tmp_path)
+    manifest.persist(paths.manifest)
+    decoy = _make_decoy(tmp_path)
+    paths.backups.mkdir(exist_ok=True)
+    (paths.backups / manifest.install_id).symlink_to(decoy, target_is_directory=True)
+
+    with pytest.raises(executor.BackupEscapesRoot):
+        do_uninstall(paths.home, None, dry_run=True)
+
+    _assert_decoy_intact(decoy)
+
+
+def _run_cohort(home: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
+    env["PYTHONPATH"] = str(COHORT_SRC / "cli")
+    return subprocess.run(
+        [sys.executable, "-m", "cohort", *args], cwd=home, env=env, capture_output=True, text=True
+    )
+
+
+@pytest.mark.parametrize("args", [("uninstall",), ("uninstall", "--dry-run")])
+def test_cli_reports_a_corrupt_manifest_without_a_traceback(
+    tmp_path: Path, args: tuple[str, ...]
+) -> None:
+    paths = _global_paths(tmp_path)
+    paths.manifest.write_text("{not json", encoding="utf-8")
+
+    result = _run_cohort(paths.home, *args)
+
+    assert result.returncode == 1
+    assert "could not be read as a manifest" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_cli_deinit_reports_a_corrupt_manifest_without_a_traceback(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    state = repo / ".cohort" / "state"
+    state.mkdir(parents=True)
+    (state / "manifest.json").write_text("{not json", encoding="utf-8")
+    home = tmp_path / "home"
+    home.mkdir()
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), PYTHONPATH=str(COHORT_SRC / "cli"))
+
+    result = subprocess.run(
+        [sys.executable, "-m", "cohort", "deinit"], cwd=repo, env=env, capture_output=True, text=True
+    )
+
+    assert result.returncode == 1
+    assert "could not be read as a manifest" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_cli_reports_an_escaping_backup_path_without_a_traceback(tmp_path: Path) -> None:
+    paths, manifest, _placed = _applied_copy_manifest(tmp_path)
+    manifest.ops.insert(
+        0,
+        Op(
+            OpType.BACKUP.value, GLOBAL_IDE, str(paths.home / "restored.txt"),
+            backup=str(tmp_path / "outside.txt"),
+        ),
+    )
+    manifest.persist(paths.manifest)
+
+    result = _run_cohort(paths.home, "uninstall", "--dry-run")
+
+    assert result.returncode == 1
+    assert "refusing to move or delete" in result.stderr
+    assert "Traceback" not in result.stderr
 
 
 # --- controls: the legitimate round trip is unchanged -----------------------

@@ -65,15 +65,16 @@ def _reclaim_stray_proposal_worktree(parent: Path) -> None:
     if worktree.is_dir():
         try:
             proc = subprocess.run(
-                ["git", "-C", str(worktree), "rev-parse", "--git-common-dir"],
+                patch_proposal.hardened_git_argv(worktree, "rev-parse", "--git-common-dir"),
                 capture_output=True, text=True, timeout=15,
+                env=patch_proposal.hardened_git_env(),
             )
             if proc.returncode == 0 and proc.stdout.strip():
                 common_dir = Path(proc.stdout.strip())
                 if not common_dir.is_absolute():
                     common_dir = (worktree / common_dir).resolve()
                 patch_proposal.cleanup_worktree(common_dir.parent, worktree)
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError, patch_proposal.WorktreeGitTamperedError):
             pass
     shutil.rmtree(parent, ignore_errors=True)
 

@@ -23,6 +23,8 @@ from .executor import (
     ReverseResult,
     _reverse_place_ops,
     apply,
+    assert_backup_ops_contained,
+    backups_dir_for,
     path_hash,
     preflight,
     reverse_full,
@@ -696,6 +698,11 @@ def _simulate_reverse(
     else:
         ops = list(manifest.ops)
         full = True
+
+    # Refuse exactly what the real reverse refuses, before listing any of it (M8).
+    if full:
+        backups_dir_for(paths, manifest.install_id)
+    assert_backup_ops_contained(ops, paths)
 
     removed: set[Path] = set()
     records: list[OpRecord] = []

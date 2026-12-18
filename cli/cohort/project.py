@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import subprocess
 import tempfile
 import uuid
@@ -113,6 +114,10 @@ def _coerce_toml_scalar(value: str) -> Any:
     return bare
 
 
+# ``[name]`` with spaces inside the brackets and a trailing comment, as TOML allows.
+_TABLE_HEADER_RE = re.compile(r"\[[ \t]*([A-Za-z0-9_.\-]+)[ \t]*\][ \t]*(?:#.*)?")
+
+
 def _parse_toml_minimal(text: str) -> dict[str, Any]:
     """A minimal line-based TOML reader for Python 3.10 (no ``tomllib``).
 
@@ -125,8 +130,10 @@ def _parse_toml_minimal(text: str) -> dict[str, Any]:
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        if line.startswith("[") and line.endswith("]"):
-            table = out.setdefault(line[1:-1].strip(), {})
+        if line.startswith("["):
+            header = _TABLE_HEADER_RE.fullmatch(line)
+            # A header this reader cannot name must not lend its keys to the table before.
+            table = out.setdefault(header.group(1), {}) if header else {}
             continue
         key, sep, value = line.partition("=")
         if sep:
@@ -182,7 +189,11 @@ def context_template(source: Path) -> str:
 def sessions_index(paths: CohortPaths) -> str:
     """Deterministic newest-first index of ``sessions/`` (part of the managed block)."""
     sessions_dir = paths.cohort_home / "sessions"
-    files = sorted(sessions_dir.glob("*.md"), reverse=True) if sessions_dir.exists() else []
+    files = (
+        sorted(sessions_dir.glob("*.md"), reverse=True)
+        if sessions_dir.exists() and not _is_redirected(sessions_dir)
+        else []
+    )
     if not files:
         return INDEX_EMPTY
     lines = []
@@ -366,8 +377,23 @@ def _stage(stage_dir: Path, name: str, content: str) -> str:
 _MARKER_READ_LIMIT = 4096  # a marker is a filename or a hash; never read more than this
 
 
+def _is_redirected(directory: Path) -> bool:
+    """True if ``directory``, or a parent of it up to ``.cohort``, is a symlink.
+
+    A repo can commit any of those as a link, which would land Cohort's writes (and
+    aim its reads) in a directory of the repo author's choosing. Nothing above
+    ``.cohort`` is examined: the path to the repository is the user's own.
+    """
+    chain = [directory, *directory.parents]
+    names = [part.name for part in chain]
+    depth = names.index(".cohort") + 1 if ".cohort" in names else 1
+    return any(part.is_symlink() for part in chain[:depth])
+
+
 def _write_marker(marker: Path, text: str) -> None:
     """Write a machine-local marker without ever following a link at ``marker``.
+
+    Nothing is written when a directory on the way to it is a link.
 
     Markers live under ``.cohort/state/`` inside the repo tree, so a hostile repo can
     commit one as a symlink to a file the user owns, and a plain ``write_text`` would
@@ -377,6 +403,8 @@ def _write_marker(marker: Path, text: str) -> None:
     points at, and a reader never sees a torn marker. Needs no ``O_NOFOLLOW``, so it is
     portable to Windows.
     """
+    if _is_redirected(marker.parent):
+        return
     with tempfile.TemporaryDirectory(dir=marker.parent, prefix=f".{marker.name}.") as staging:
         staged = Path(staging) / marker.name
         staged.write_text(text, encoding="utf-8")
@@ -391,7 +419,7 @@ def _read_marker(marker: Path) -> str:
     ``_MARKER_READ_LIMIT`` bytes.
     """
     try:
-        if marker.is_symlink() or not marker.is_file():
+        if _is_redirected(marker.parent) or marker.is_symlink() or not marker.is_file():
             return ""
         with marker.open("rb") as handle:
             return handle.read(_MARKER_READ_LIMIT).decode("utf-8", errors="replace").strip()
@@ -662,6 +690,11 @@ def do_snapshot(repo: Path, dry_run: bool, refresh_index: bool) -> dict[str, Any
     if not paths.cohort_home.exists():
         return {"action": "snapshot", "error": "not a Cohort project (run cohort init)"}
     sessions_dir = paths.cohort_home / "sessions"
+    if _is_redirected(sessions_dir):
+        return {
+            "action": "snapshot",
+            "error": ".cohort/sessions is reached through a symlink; refusing to write there",
+        }
     filename = f"{_utc_compact()}-{_short_id()}.md"
     content = render_snapshot_entry(repo)
     if dry_run:
@@ -817,6 +850,8 @@ def session_capture(cwd: Path) -> Optional[str]:
     if not paths.cohort_home.exists() or not _read_auto_capture(paths):
         return None
     sessions_dir = paths.cohort_home / "sessions"
+    if _is_redirected(sessions_dir):
+        return None
     sessions_dir.mkdir(parents=True, exist_ok=True)
     filename = f"{_utc_compact()}-{_short_id()}-auto.md"
     (sessions_dir / filename).write_text(render_auto_capture_entry(repo), encoding="utf-8")
@@ -871,6 +906,8 @@ def session_recall(cwd: Path, source: str) -> Optional[str]:
     sessions_dir = paths.cohort_home / "sessions"
     if not paths.cohort_home.exists() or not sessions_dir.is_dir():
         return None
+    if _is_redirected(sessions_dir):
+        return None
     # Only auto-captured records (``*-auto.md`` from ``session_capture``) — never a
     # human ``cohort snapshot`` (``<ts>-<id>.md``), whose rich hand-authored entry the
     # nudge's "auto-captured" wording would misdescribe and which needs no promotion
@@ -882,8 +919,9 @@ def session_recall(cwd: Path, source: str) -> Optional[str]:
     marker = paths.cohort_home / "state" / _RECALL_MARKER
     if newest.name == _read_marker(marker):
         return None  # this record was already surfaced once
-    marker.parent.mkdir(parents=True, exist_ok=True)
-    _write_marker(marker, newest.name)
+    if not _is_redirected(marker.parent):
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        _write_marker(marker, newest.name)
     meta = _record_meta(newest)
     where = f"branch {meta['branch']}" if meta.get("branch") else "an earlier session"
     when = meta.get("timestamp", "recently")
@@ -915,7 +953,7 @@ def pending_working_notes(cwd: Path) -> list[Path]:
     """The working-memory notes staged for this repo (empty if none/opted out)."""
     paths = CohortPaths.for_project(find_repo_root(cwd))
     d = _working_dir(paths)
-    return sorted(d.glob("*.md")) if d.is_dir() else []
+    return sorted(d.glob("*.md")) if d.is_dir() and not _is_redirected(d) else []
 
 
 def working_note(cwd: Path, text: str) -> Optional[str]:
@@ -932,6 +970,8 @@ def working_note(cwd: Path, text: str) -> Optional[str]:
     if not paths.cohort_home.exists() or not _read_auto_capture(paths):
         return None
     d = _working_dir(paths)
+    if _is_redirected(d):
+        return None
     d.mkdir(parents=True, exist_ok=True)
     branch = _git(repo, "rev-parse", "--abbrev-ref", "HEAD") or "unknown"
     fm = dump_frontmatter(
@@ -955,6 +995,8 @@ def working_capture(cwd: Path) -> Optional[str]:
     if not changed:
         return None  # a turn that touched nothing on disk is not worth staging
     d = _working_dir(paths)
+    if _is_redirected(d):
+        return None
     d.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256(changed.encode("utf-8")).hexdigest()
     marker = d / _WORKING_CAPTURE_MARKER

@@ -26,7 +26,7 @@ most of the mechanism already exists.
 
 - **Multi-key pins.** `signed_by` is a TOML array of fingerprints (SSH
   `SHA256:…` or full GPG), read single- or multi-line, comments stripped
-  (`_signed_by`, `_update_array_text`). A pinned *set*, not a single key, is the
+  (`_signed_by`, over `_parse_update_table`). A pinned *set*, not a single key, is the
   existing shape — so day-to-day multi-key verification needs no new data model.
   **But** distinguishing *who may rotate pins* from *who may sign office commits*
   (§4) does need a new field — a `root_keys` set — because a flat array gives every
@@ -38,8 +38,9 @@ most of the mechanism already exists.
 - **Verify-then-merge, fail-closed.** The tip is verified *before* fast-forward
   (TOCTOU-closed); `require_signed` returns `True` on an unreadable/locked config,
   so a corrupt file refuses unsigned updates rather than degrading.
-- **3.10-safe reader.** Pins are read with a stdlib scanner, not `tomllib`
-  (absent on 3.10) — the same treatment `org.toml` will need.
+- **3.10-safe reader.** Pins are read with `tomllib` where it exists (3.11+) and by a
+  stdlib line scanner (`_scan_update_table`) on 3.10 and for a file `tomllib` rejects —
+  the same treatment `org.toml` will need.
 
 **Where pins live today:** the *local* global `~/.cohort/cohort.toml`. That file
 is the operative trust root the client already trusts. This spike's job is only
@@ -213,14 +214,14 @@ roles gives no containment at all.
   **removed** for enterprise (it is trust-on-first-use over whatever the remote
   serves — unsafe during a freeze/compromise window; see §6). The interactive-TOFU
   path is reserved for the *individual* profile only.
-- `org.toml` is read with the stdlib scanner (reuse `_update_array_text` /
-  `_update_table_value`), so 3.10 doesn't silently skip the security keys — **but
-  the reuse must not inherit their fail-open default.** `_signed_by` returns `[]`
-  on unreadable/partial input and `do_update` treats `[]` as "fall through to the
-  weaker `require_signed` tier" (`update.py` 642–662); an *unterminated* array
-  returns a partial buffer (133–134). For enterprise bootstrap, "scanner returned
-  empty / partial / error" must be a hard **abort**, not a downgrade to `[]` or to
-  the weaker tier. The new setup code checks this explicitly.
+- `org.toml` is read through the same reader (reuse `_parse_update_table`: `tomllib`
+  where it exists, `_scan_update_table` on 3.10), so 3.10 doesn't silently skip the
+  security keys — **but the reuse must not inherit its fail-open default.**
+  `_signed_by` returns `[]` when the config cannot be read, and `do_update` treats `[]`
+  as "fall through to the weaker `require_signed` tier"; `_parse_update_table` itself
+  raises `_UnreadableConfig` for a table it cannot read reliably. For enterprise
+  bootstrap, "reader returned empty / partial / raised" must be a hard **abort**, not a
+  downgrade to `[]` or to the weaker tier. The new setup code checks this explicitly.
 
 ### 6. Revocation, freshness & compromise recovery
 
@@ -306,7 +307,7 @@ No change to the compile/merge path; no new write path for artifacts.
 ## Prior art referenced
 
 `update.py`: `_signed_by`, `_signing_key_fingerprints`, `_require_signed`,
-`_commit_signer_allowed`, `_update_array_text`/`_update_table_value` (stdlib
-scanner), and the SHA-pinning + ff-only discipline in `do_update` (599–628/676).
+`_commit_signer_allowed`, `_parse_update_table`/`_scan_update_table` (`tomllib`, with a
+stdlib scanner for 3.10), and the SHA-pinning + ff-only discipline in `do_update` (599–628/676).
 [TUF](https://theupdateframework.io) root rotation (chained, threshold-signed root
 metadata; timestamp/snapshot roles for freshness) is the direct analogue for §3/§6.

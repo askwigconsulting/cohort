@@ -320,6 +320,33 @@ def _read_table_header(root: dict[str, object], line: str) -> Optional[tuple[str
     return None
 
 
+def table_header_path(line: str) -> Optional[tuple[str, ...]]:
+    """What one physical ``line`` of a TOML file is, if it is a table header.
+
+    Lets a line-by-line *editor* recognise a header the way the reader above does: with a
+    trailing comment and with spaces inside the brackets, as TOML allows.
+
+    Returns:
+        ``None`` when the line is not a header (a blank, a comment, a ``key = value``);
+        ``()`` for an ``[[array]]`` header or one that cannot be read, which still ends the
+        table before it; otherwise the path of the ``[a.b]`` table it opens.
+    """
+    try:
+        code = next(_toml_logical_lines(line), "")
+    except _UnreadableConfig:
+        code = line.strip()
+    if not code.startswith("["):
+        return None
+    try:
+        reader = _TomlReader(code, 1)
+        path = reader.key_path()
+        reader.expect("]")
+        reader.finish()
+    except _UnreadableConfig:
+        return ()
+    return path
+
+
 def _scan_update_table(text: str) -> Optional[dict[str, object]]:
     """The ``[update]`` table of cohort.toml ``text``, or None when there is none.
 

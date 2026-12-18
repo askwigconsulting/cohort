@@ -55,10 +55,11 @@ import typer
 # the decorator runs). `tests/test_import_time.py` pins both halves.
 from . import __version__
 from . import report as report_mod
-from .executor import ClobberRefused
+from .executor import BackupEscapesRoot, ClobberRefused
 from .install_model import CohortPaths, resolve_mode
 from .lint import run_lint
 from .logconf import emit_log
+from .manifest import ManifestCorruptError
 from .project import (
     do_context_refresh,
     do_deinit,
@@ -4481,9 +4482,17 @@ def update_check_cmd(ctx: typer.Context) -> None:
 
 
 def run() -> None:
-    """Console-script entry point."""
-    app()
+    """Console-script entry point.
+
+    A manifest Cohort cannot trust is a refusal any command that reads one can raise, so
+    it is reported here once, as an error rather than a traceback.
+    """
+    try:
+        app()
+    except (ManifestCorruptError, BackupEscapesRoot) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        sys.exit(1)
 
 
 if __name__ == "__main__":  # pragma: no cover
-    sys.exit(app())
+    run()

@@ -145,6 +145,18 @@ def test_grep_surfaces_declared_files_it_would_otherwise_skip_silently(repo: Pat
     assert "config.py" in ReadOnlyToolbox(repo).grep("AWS_SECRET_ACCESS_KEY")
 
 
+def test_grep_refuses_and_names_a_file_over_the_scan_ceiling(repo: Path) -> None:
+    """A file too big to scan is refused out loud: never surfaced, never silently skipped."""
+    (repo / "huge.log").write_text("needle\n" + "x" * 5_000_000, encoding="utf-8")
+    (repo / "small.txt").write_text("needle\n", encoding="utf-8")
+
+    out = ReadOnlyToolbox(repo).grep("needle")
+
+    assert "small.txt:1: needle" in out
+    assert "huge.log:1:" not in out
+    assert "huge.log" in out and "scan ceiling" in out
+
+
 @pytest.mark.parametrize("path", ["../outside.txt", "/etc/passwd", "src/../../escape"])
 def test_refuses_paths_that_escape_the_root(repo: Path, path: str) -> None:
     assert ReadOnlyToolbox(repo).read_file(path).startswith("refused:")

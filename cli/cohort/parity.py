@@ -10,6 +10,7 @@ renders). Claude is the reference coverage set, never a byte comparator.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -29,6 +30,10 @@ def adapters_dir() -> Path:
     return Path(override) if override else Path(__file__).resolve().parents[2] / "adapters"
 
 
+# ``[[gaps]]`` with optional spaces inside the brackets (a comment is cut off before it).
+_GAPS_HEADER_RE = re.compile(r"\[\[[ \t]*gaps[ \t]*\]\]")
+
+
 def _parse_gaps_toml_minimal(text: str) -> list[dict[str, str]]:
     """A minimal ``[[gaps]]`` array-of-tables reader for Python 3.10 (no
     ``tomllib``). Understands exactly the repeated ``[[gaps]]`` block +
@@ -44,9 +49,12 @@ def _parse_gaps_toml_minimal(text: str) -> list[dict[str, str]]:
         line = raw.split("#", 1)[0].strip()
         if not line:
             continue
-        if line == "[[gaps]]":
-            current = {}
-            gaps.append(current)
+        if line.startswith("["):
+            # Any other header ends the gap before it: its keys are not that gap's.
+            current = None
+            if _GAPS_HEADER_RE.fullmatch(line):
+                current = {}
+                gaps.append(current)
             continue
         if current is None:
             continue

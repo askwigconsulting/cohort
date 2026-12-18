@@ -28,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import posixpath
 import re
+from collections.abc import Iterator
 from typing import NamedTuple
 
 # --------------------------------------------------------------------------- #
@@ -216,8 +217,16 @@ _XAI_API_KEY_RE = re.compile(r"\bxai-[A-Za-z0-9]{40,}\b")
 
 # JSON Web Token: base64url header and payload segments joined by dots, followed by
 # the dot that opens the signature segment. The signature itself is not required so
-# the pattern still catches a token that was truncated in a log line.
-_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.")
+# the rule still catches a token that was truncated in a log line.
+#
+# Matched in two steps (see `_jwt_matches`), not as one
+# `\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.` pattern, which was quadratic: `-` is a
+# segment character and also a `\b` boundary, so on `eyJaaaaaaaaaa-eyJaaaaaaaaaa-...` every
+# `eyJ` started a candidate that ran to the end of the line looking for a dot. Here each
+# run of segment characters is consumed once, and the dot-joined payload is looked ahead
+# for only from where that run ends.
+_JWT_RUN_RE = re.compile(r"eyJ[A-Za-z0-9_-]*(?:(?=(\.[A-Za-z0-9_-]{10,}\.)))?")
+_JWT_START_RE = re.compile(r"\beyJ")
 
 # Connection-string credential: a `user:password@` pair immediately after a URI
 # scheme separator, e.g. `postgres://svc:S3cret@db/prod` or `mysql://root:hunter2@…`.
@@ -541,7 +550,6 @@ _HIGH_SIGNAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("ai-api-key", _AI_API_KEY_RE),
     ("google-api-key", _GOOGLE_API_KEY_RE),
     ("xai-api-key", _XAI_API_KEY_RE),
-    ("jwt", _JWT_RE),
     ("connection-string-credential", _CONNECTION_STRING_CREDENTIAL_RE),
 )
 
@@ -574,6 +582,23 @@ def secret_digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8", "surrogateescape")).hexdigest()[:16]
 
 
+def _jwt_matches(text: str) -> Iterator[str]:
+    """Yield every JWT-shaped substring of ``text``, leftmost first and non-overlapping.
+
+    The matched text is exactly what the single regex described at ``_JWT_RUN_RE`` would
+    capture, so digests already declared in a suppression manifest stay valid.
+    """
+    resume = 0
+    for run in _JWT_RUN_RE.finditer(text):
+        if run.group(1) is None:
+            continue
+        start = _JWT_START_RE.search(text, max(run.start(), resume), run.end())
+        if start is None or run.end() - start.end() < 10:
+            continue
+        resume = run.end(1)
+        yield text[start.start() : resume]
+
+
 def scan_for_secret_findings(text: str) -> list[SecretFinding]:
     """Scan ``text`` and return every distinct :class:`SecretFinding`.
 
@@ -592,6 +617,9 @@ def scan_for_secret_findings(text: str) -> list[SecretFinding]:
     for label, pattern in _HIGH_SIGNAL_PATTERNS:
         for match in pattern.finditer(text):
             findings.add(SecretFinding(label, secret_digest(match.group(0))))
+    findings.update(
+        SecretFinding("jwt", secret_digest(token)) for token in _jwt_matches(text)
+    )
 
     # A hand-rolled loop rather than ``finditer``: the value token runs to the next
     # whitespace, so a harmless label consumes any assignment glued to it — ``WARN:
