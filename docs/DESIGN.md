@@ -211,9 +211,10 @@ structural and testable.
   (1) the tip is resolved to a SHA *once* and that same SHA is summarized, verified, **and**
   merged — so a concurrent fetch can't slip an unverified child between check and apply
   (TOCTOU), and an option-like upstream from a tampered config can't be read as a flag;
-  (2) *enablement* fails closed — a stdlib scanner (not `tomllib`, absent on the 3.10 floor)
-  reads the flag so it can't silently no-op, and a present-but-unreadable config refuses
-  rather than disabling the gate; (3) it is honestly scoped — `verify-commit` proves "signed
+  (2) *enablement* fails closed — `tomllib` reads the flag where it exists (3.11+), and a
+  stdlib line scanner reads it on the 3.10 floor and for a file `tomllib` rejects, so it
+  can't silently no-op, and a present-but-unreadable config refuses rather than disabling
+  the gate; (3) it is honestly scoped — `verify-commit` proves "signed
   by a key git trusts," not "signed by the maintainer," so `[update] signed_by = ["SHA256:…"]`
   (#105) is the strict tier: it additionally requires the tip's signing key to match a pinned
   fingerprint (a whole-token match against the *signing-key field* of `verify-commit --raw`,

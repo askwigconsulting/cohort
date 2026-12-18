@@ -77,6 +77,26 @@ While Cohort is pre-1.0, a minor bump may include breaking changes.
   preflight scans every tracked file before every dispatch. The identifier is capped at 65
   characters, as the quoted-assignment rule already was. Credential names whose keyword sits more
   than 65 characters before the separator are no longer matched.
+- **The JWT rule is linear too, and `grep` refuses a file it cannot scan.** The one-regex rule was
+  quadratic on a run of `eyJ…-` with no dots, because every `-eyJ` is a word boundary and started a
+  candidate that ran to the end of the line: 256 KB took about 11 s, on every egress preflight. It
+  is matched in two steps now and captures the same text, so suppression digests already declared
+  in `.cohort/secret-scan-allow.txt` still apply. The agentic reviewer's `grep` read every file
+  under the root whole; a file over 5 MB is now refused and named in the result rather than read or
+  silently skipped. The CLI doers were already bounded by the wire-byte cap, which runs first.
+- **`uninstall --dry-run` refuses what the real run refuses, and a corrupt manifest is an error,
+  not a traceback.** The preview listed backup operations whose recorded path resolves outside the
+  backups root, which the real reverse rejects before touching anything. It now raises the same
+  refusal. A manifest Cohort cannot read (`ManifestCorruptError`) or a backup path that escapes
+  (`BackupEscapesRoot`) is reported as `error: …` with exit 1 from every command, `deinit` included.
+- **A commented or spaced `[update]` header no longer corrupts or hides settings in three more
+  readers (#324 follow-up).** `cohort setup --company` edited `[update]` by comparing the whole
+  line to `"[update]"`, so `[update] # note` or `[ update ]` got a second, invalid `[update]` table
+  appended and the old keys left behind. The Python 3.10 fallback for a project's `cohort.toml`
+  filed `[dashboard] # note`'s keys at the top level, so `private = true` was ignored. The 3.10
+  `parity-gaps.toml` reader merged `[[ gaps ]]` blocks and credited another table's keys to a gap.
+  Each recognises a header the way `tomllib` does; one it cannot name no longer lends its keys to
+  the table before it.
 
 ### Security
 - **A jailed engine can no longer make the host's git run its code (#317).** The Grok doer and
@@ -130,6 +150,20 @@ While Cohort is pre-1.0, a minor bump may include breaking changes.
   recompile placed the pulled hook into the IDE settings. The delta is now recorded right after the
   fast-forward, before anything that can fail. If recording itself fails, the pull is rewound so
   nothing unrecorded stays on disk, and re-running sync records it.
+- **A symlinked `.cohort/state` or `sessions/` can no longer redirect Cohort's writes (#321
+  follow-up).** The marker write guarded only the marker file, so a repo that committed
+  `.cohort/state`, `.cohort/state/working-memory`, `.cohort/sessions` (or `.cohort` itself) as a
+  symlink still had the recall and staleness markers, working notes and session records written
+  into the link's target, and the recall nudge read records from it. Nothing is written or read
+  through a linked directory now, and `cohort snapshot` refuses with an error. The staleness
+  warning still prints, unthrottled. Nothing above `.cohort` is checked, so a repository reached
+  through a symlinked path is unaffected.
+- **`cohort gc` and the test cleanup no longer run plain git inside a directory an engine had
+  (#317 follow-up).** Both probed a leftover worktree with `git -C <worktree> rev-parse`, so a
+  `GIT_DIR` in the environment, or a repo enclosing the temp directory, decided whether it looked
+  live, and a replaced `.git` was opened as a repository. They use the pinned, hardened git and a
+  scrubbed environment. A worktree whose `.git` was replaced is left for a human and git is not
+  run in it.
 
 ## [0.18.0] — 2026-09-28 · Audit r5 hardening
 

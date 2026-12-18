@@ -127,7 +127,7 @@ near-individual install (which would drop `require_signed` from every new machin
 a fail-open an attacker could trigger by merely deleting/corrupting `org.toml`).
 This must hold on the Python 3.10 floor too: `tomllib` is 3.11+, so `org.toml`'s
 `[update]` keys need the same stdlib-scanner treatment as `update.py`'s
-`_update_table_value`, or the enterprise profile hard-gates the Python version.
+`_scan_update_table`, or the enterprise profile hard-gates the Python version.
 
 ### `cohort setup --profile individual|enterprise`
 
