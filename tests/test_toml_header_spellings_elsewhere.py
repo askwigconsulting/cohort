@@ -14,7 +14,6 @@ author writes a trailing comment or a space:
 
 from __future__ import annotations
 
-import tomllib
 from typing import Any
 
 import pytest
@@ -22,9 +21,14 @@ import pytest
 from cohort.office_setup import _set_update_table
 from cohort.parity import _parse_gaps_toml_minimal
 from cohort.project import _parse_toml_minimal
+from cohort.update import _parse_update_table
 
 NEW_KEYS = {"upstream_remote": "company", "upstream_branch": "release"}
 SETTLED = {"upstream_remote": "company", "upstream_branch": "release"}
+
+# These run on the Python 3.10 floor, which has no ``tomllib``: the edited text is read back
+# with the update reader (``tomllib`` where it exists, its line scanner on 3.10), and what
+# should have been left alone is checked as text.
 
 
 @pytest.mark.parametrize(
@@ -34,9 +38,10 @@ SETTLED = {"upstream_remote": "company", "upstream_branch": "release"}
 def test_the_update_editor_finds_the_table_however_its_header_is_spelled(header: str) -> None:
     text = f'{header}\nupstream_remote = "origin"\nrequire_signed = true\n'
 
-    edited = tomllib.loads(_set_update_table(text, NEW_KEYS))
+    edited = _set_update_table(text, NEW_KEYS)
 
-    assert edited == {"update": {**SETTLED, "require_signed": True}}
+    assert _parse_update_table(edited) == {**SETTLED, "require_signed": True}
+    assert edited.count("upstream_remote") == 1
 
 
 def test_the_update_editor_stops_at_a_next_header_that_carries_a_comment() -> None:
@@ -45,20 +50,19 @@ def test_the_update_editor_stops_at_a_next_header_that_carries_a_comment() -> No
         '[dashboard] # keep\nupstream_remote = "not ours"\nprivate = true\n'
     )
 
-    edited = tomllib.loads(_set_update_table(text, NEW_KEYS))
+    edited = _set_update_table(text, NEW_KEYS)
 
-    assert edited == {
-        "update": SETTLED,
-        "dashboard": {"upstream_remote": "not ours", "private": True},
-    }
+    assert _parse_update_table(edited) == SETTLED
+    assert '[dashboard] # keep\nupstream_remote = "not ours"\nprivate = true\n' in edited
 
 
 def test_the_update_editor_stops_at_an_array_table_header() -> None:
     text = '[update]\nupstream_remote = "origin"\n[[gaps]] # first\nupstream_remote = "x"\n'
 
-    edited = tomllib.loads(_set_update_table(text, NEW_KEYS))
+    edited = _set_update_table(text, NEW_KEYS)
 
-    assert edited == {"update": SETTLED, "gaps": [{"upstream_remote": "x"}]}
+    assert _parse_update_table(edited) == SETTLED
+    assert '[[gaps]] # first\nupstream_remote = "x"\n' in edited
 
 
 @pytest.mark.parametrize("header", ["[dashboard]", "[dashboard] # keep", "[ dashboard ]"])
