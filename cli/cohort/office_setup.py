@@ -20,7 +20,7 @@ from .compile import CompileError, compile_ide, planned_dests, write_staging
 from .install import do_install, parse_ide, prompt_ide_selection
 from .install_model import IDES, CohortPaths, resolve_mode
 from .manifest import load_manifest, manifest_lock
-from .update import _git
+from .update import _git, table_header_path
 
 COMPANY_REMOTE = "company"
 CHIEF = "chief-of-staff"
@@ -127,11 +127,11 @@ def _set_update_table(text: str, keys: dict[str, str]) -> str:
     seen_update = False
     for line in lines:
         stripped = line.strip()
-        is_header = stripped.startswith("[") and stripped.endswith("]")
-        if in_update and is_header:
+        header = table_header_path(line)
+        if in_update and header is not None:
             in_update = False  # leaving the [update] table → emit our keys first
             out.extend(assignments)
-        if is_header and stripped == "[update]":
+        if header == ("update",):
             in_update, seen_update = True, True
             out.append(line)
             continue

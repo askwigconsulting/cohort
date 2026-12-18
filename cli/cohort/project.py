@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import subprocess
 import tempfile
 import uuid
@@ -113,6 +114,10 @@ def _coerce_toml_scalar(value: str) -> Any:
     return bare
 
 
+# ``[name]`` with spaces inside the brackets and a trailing comment, as TOML allows.
+_TABLE_HEADER_RE = re.compile(r"\[[ \t]*([A-Za-z0-9_.\-]+)[ \t]*\][ \t]*(?:#.*)?")
+
+
 def _parse_toml_minimal(text: str) -> dict[str, Any]:
     """A minimal line-based TOML reader for Python 3.10 (no ``tomllib``).
 
@@ -125,8 +130,10 @@ def _parse_toml_minimal(text: str) -> dict[str, Any]:
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        if line.startswith("[") and line.endswith("]"):
-            table = out.setdefault(line[1:-1].strip(), {})
+        if line.startswith("["):
+            header = _TABLE_HEADER_RE.fullmatch(line)
+            # A header this reader cannot name must not lend its keys to the table before.
+            table = out.setdefault(header.group(1), {}) if header else {}
             continue
         key, sep, value = line.partition("=")
         if sep:
