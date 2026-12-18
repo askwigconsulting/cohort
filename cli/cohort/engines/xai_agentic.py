@@ -60,6 +60,10 @@ from cohort.engines.xai import (
 _DEFAULT_MAX_ITERATIONS = 24
 _DEFAULT_MAX_OUTPUT_BYTES = 400_000  # cumulative tool-result bytes fed back to the model
 _MAX_READ_BYTES = 64_000  # per read_file call
+# Largest file `grep` will secret-scan, and therefore search. The CLI doers bound their
+# scan with the total wire cap; this toolbox reads the live tree one file at a time, so
+# without a per-file ceiling one huge log or bundle stalls the whole review.
+_MAX_SCAN_BYTES = 5_000_000
 _MAX_MATCHES = 200  # per grep / find_files call
 _MAX_DIR_ENTRIES = 500  # per list_dir call
 _TIMEOUT = 120.0  # per-call HTTP timeout
@@ -103,6 +107,17 @@ class AgenticResult:
 # --------------------------------------------------------------------------- #
 # Read-only toolbox — the egress boundary
 # --------------------------------------------------------------------------- #
+
+
+def _oversized_notice(oversized: list[str]) -> list[str]:
+    """The line telling a reviewer which files `grep` refused for size, if any did."""
+    if not oversized:
+        return []
+    names = ", ".join(oversized[:10]) + (", ..." if len(oversized) > 10 else "")
+    return [
+        f"refused: {len(oversized)} file(s) over the {_MAX_SCAN_BYTES}-byte scan ceiling "
+        f"were not searched: {names}"
+    ]
 
 
 class ReadOnlyToolbox:
@@ -334,6 +349,7 @@ class ReadOnlyToolbox:
             return base_refusal
         base = (self.root / (path if path not in ("", ".", "./") else ".")).resolve()
         matches: list[str] = []
+        oversized: list[str] = []
         for file in sorted(base.glob(glob)):
             if not file.is_file():
                 continue
@@ -341,7 +357,11 @@ class ReadOnlyToolbox:
             if self._gate(rel) is not None:
                 continue  # refused paths are invisible to search
             try:
-                raw = file.read_bytes()
+                with file.open("rb") as handle:
+                    raw = handle.read(_MAX_SCAN_BYTES + 1)
+                if len(raw) > _MAX_SCAN_BYTES:
+                    oversized.append(rel)
+                    continue
                 content = raw.decode("utf-8")
             except (OSError, UnicodeDecodeError):
                 continue
@@ -352,8 +372,8 @@ class ReadOnlyToolbox:
                     matches.append(f"{rel}:{lineno}: {line.strip()[:200]}")
                     if len(matches) >= _MAX_MATCHES:
                         matches.append(f"... (truncated at {_MAX_MATCHES} matches)")
-                        return "\n".join(matches)
-        return "\n".join(matches) if matches else "(no matches)"
+                        return "\n".join(matches + _oversized_notice(oversized))
+        return "\n".join((matches or ["(no matches)"]) + _oversized_notice(oversized))
 
     def find_files(self, glob: str) -> str:
         """List repo-relative paths matching a glob (e.g. ``**/*.py``). Refused paths

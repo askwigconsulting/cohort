@@ -19,6 +19,7 @@ from cohort.engines.gates import (
     GateError,
     PathViolationError,
     PayloadTooLargeError,
+    SecretFinding,
     SecretFoundError,
     assert_no_secrets,
     assert_paths_allowed,
@@ -234,6 +235,57 @@ def test_scan_detects_jwt() -> None:
         "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
     )
     assert scan_for_secrets(f"the header carries {jwt} in transit") == ["jwt"]
+
+
+def test_scan_is_linear_on_jwt_prefixes_with_no_dots() -> None:
+    """Every ``-eyJ`` is a word boundary, so each one started a candidate that ran to the
+    end of the line looking for a dot: 256 KB took seconds, and the egress preflight
+    scans every tracked file before every dispatch."""
+    import time
+
+    line = "eyJaaaaaaaaaa-" * (262_144 // 14)
+    started = time.perf_counter()
+    assert scan_for_secrets(line) == []
+    assert time.perf_counter() - started < 3.0
+
+
+# Assembled from parts so this file holds no JWT-shaped literal of its own.
+_JWT_HEAD = "eyJ" + "a" * 12
+_JWT_CLAIMS = "eyJ" + "b" * 12
+_JWT_BODY = ".".join((_JWT_HEAD, "b" * 12, ""))
+_JWT_PAIR = ".".join((_JWT_HEAD, _JWT_CLAIMS, ""))
+
+
+@pytest.mark.parametrize(
+    ("text", "matched"),
+    [
+        (_JWT_BODY + "signature", _JWT_BODY),
+        (f"token-{_JWT_BODY}sig", _JWT_BODY),
+        (f"x.{_JWT_BODY}sig", _JWT_BODY),
+        (f"eyJzz-{_JWT_BODY}", f"eyJzz-{_JWT_BODY}"),
+        # A sentence-ending dot after the signature is one token, not two.
+        (_JWT_PAIR + "c" * 12 + ".", _JWT_PAIR),
+    ],
+    ids=["plain", "after-hyphen", "after-dot", "longest-header", "trailing-dot"],
+)
+def test_jwt_findings_keep_the_digest_a_declared_suppression_names(
+    text: str, matched: str
+) -> None:
+    """Allowlist entries are bound to the matched text, so the matcher must not move it."""
+    assert scan_for_secret_findings(text) == [SecretFinding("jwt", secret_digest(matched))]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "preyJaaaaaaaaaaaa.bbbbbbbbbbbb.sig",  # no word boundary before eyJ
+        "eyJshort.bbbbbbbbbbbb.sig",
+        "eyJaaaaaaaaaaaa.short.sig",
+        "eyJaaaaaaaaaaaa.bbbbbbbbbbbb",  # no signature dot
+    ],
+)
+def test_jwt_rule_ignores_near_misses(text: str) -> None:
+    assert scan_for_secrets(text) == []
 
 
 def test_scan_detects_connection_string_credential() -> None:
