@@ -213,3 +213,134 @@ def test_read_marker_treats_a_directory_in_the_marker_slot_as_unread(tmp_path: P
     (tmp_path / "marker").mkdir()
 
     assert project._read_marker(tmp_path / "marker") == ""
+
+
+# --- a linked directory in the marker's path ----------------------------------
+
+LINKABLE_DIRS = ["state", "working-memory", "cohort"]
+
+
+def _plant_dir_link(directory: Path, outside: Path) -> None:
+    """Replace ``directory`` with a symlink to the empty directory ``outside``."""
+    outside.mkdir()
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.symlink(outside, directory, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlink creation is not permitted here (e.g. Windows without privilege)")
+
+
+def _linked_dir_project(tmp_path: Path, which: str) -> tuple[Path, Path]:
+    """A project with one directory on the way to its markers linked outside the repo."""
+    repo = _make_project(tmp_path)
+    outside = tmp_path / "outside"
+    cohort_home = repo / ".cohort"
+    (cohort_home / "state").rmdir()
+    if which == "cohort":
+        real = tmp_path / "real-cohort"
+        cohort_home.rename(real)
+        try:
+            os.symlink(real, cohort_home, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlink creation is not permitted here")
+        (real / "state").mkdir()
+        return repo, real / "state"
+    if which == "state":
+        _plant_dir_link(cohort_home / "state", outside)
+    else:
+        _plant_dir_link(cohort_home / "state" / "working-memory", outside)
+    return repo, outside
+
+
+def _files_under(directory: Path) -> list[str]:
+    return sorted(p.name for p in directory.rglob("*"))
+
+
+@pytest.mark.parametrize("which", ["state", "cohort"])
+def test_session_recall_writes_no_marker_through_a_linked_directory(
+    tmp_path: Path, which: str
+) -> None:
+    repo, landing = _linked_dir_project(tmp_path, which)
+    sessions = repo / ".cohort" / "sessions"
+    sessions.mkdir()
+    (sessions / "20261213T000000Z-abc-auto.md").write_text("---\n---\n", encoding="utf-8")
+
+    project.session_recall(repo, source="startup")
+
+    assert _files_under(landing) == []
+
+
+@pytest.mark.parametrize("which", ["state", "cohort"])
+def test_staleness_check_still_warns_but_writes_nothing_through_a_linked_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, which: str
+) -> None:
+    repo, landing = _linked_dir_project(tmp_path, which)
+    _fix_today(monkeypatch)
+    _stale_context(repo)
+
+    warning = project.staleness_check(repo)
+
+    assert warning is not None and "stale" in warning
+    assert _files_under(landing) == []
+
+
+@pytest.mark.parametrize("which", LINKABLE_DIRS)
+def test_working_capture_and_note_write_nothing_through_a_linked_directory(
+    tmp_path: Path, which: str
+) -> None:
+    repo, landing = _linked_dir_project(tmp_path, which)
+    (repo / "changed.txt").write_text("a change this turn\n", encoding="utf-8")
+
+    assert project.working_capture(repo) is None
+    assert project.working_note(repo, "remember this") is None
+    assert _files_under(landing) == []
+
+
+def test_working_review_does_not_read_notes_through_a_linked_directory(tmp_path: Path) -> None:
+    repo, landing = _linked_dir_project(tmp_path, "working-memory")
+    (landing / "private.md").write_text("not ours\n", encoding="utf-8")
+
+    assert project.pending_working_notes(repo) == []
+
+
+def test_a_dangling_state_link_does_not_break_the_hooks(tmp_path: Path) -> None:
+    repo = _make_project(tmp_path)
+    sessions = repo / ".cohort" / "sessions"
+    sessions.mkdir()
+    (sessions / "20261213T000000Z-abc-auto.md").write_text("---\n---\n", encoding="utf-8")
+    (repo / "changed.txt").write_text("a change\n", encoding="utf-8")
+    state = repo / ".cohort" / "state"
+    state.rmdir()
+    try:
+        os.symlink(tmp_path / "nowhere", state, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlink creation is not permitted here")
+
+    project.session_recall(repo, source="startup")
+    assert project.working_capture(repo) is None
+    assert not (tmp_path / "nowhere").exists()
+
+
+@pytest.mark.parametrize("exists", [True, False], ids=["to-a-dir", "dangling"])
+def test_nothing_is_written_or_read_through_a_linked_sessions_directory(
+    tmp_path: Path, exists: bool
+) -> None:
+    repo = _make_project(tmp_path)
+    (repo / "changed.txt").write_text("a change\n", encoding="utf-8")
+    outside = tmp_path / "outside"
+    if exists:
+        outside.mkdir()
+        (outside / "20261213T000000Z-zzz-auto.md").write_text(
+            "---\nbranch: private-branch\n---\n", encoding="utf-8"
+        )
+    try:
+        os.symlink(outside, repo / ".cohort" / "sessions", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlink creation is not permitted here")
+    before = _files_under(outside) if exists else []
+
+    assert project.session_capture(repo) is None
+    assert "error" in project.do_snapshot(repo, dry_run=False, refresh_index=False)
+    assert project.session_recall(repo, source="startup") is None
+    assert "private-branch" not in project.sessions_index(project.CohortPaths.for_project(repo))
+    assert (_files_under(outside) if outside.exists() else []) == before
