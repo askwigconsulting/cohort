@@ -426,3 +426,80 @@ def test_unexamined_zero_prints_no_budget_message(tmp_path) -> None:
     result = runner.invoke(app, ["gc"])
     assert result.exit_code == 0, result.output
     assert "not examined" not in result.output
+
+
+# --- classification never trusts the environment or the worktree's own linkage ------
+
+
+def _repo_with_commit(path: Path) -> Path:
+    path.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=path, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "i",
+         "--allow-empty"],
+        cwd=path, check=True, capture_output=True,
+    )
+    return path
+
+
+def test_a_git_dir_in_the_environment_does_not_make_a_dead_worktree_look_live(
+    tmp_path, monkeypatch
+) -> None:
+    repo = _repo_with_commit(tmp_path / "repo")
+    dead = _proposal(tmp_path, "dead", days=30)
+    monkeypatch.setenv("GIT_DIR", str(repo / ".git"))
+
+    item = next(i for i in gc.scan(min_age_days=7, temp_root=tmp_path).items if i.path == dead)
+
+    assert item.state == "dead"
+
+
+def test_a_worktree_with_no_link_is_not_resolved_through_an_enclosing_repo(tmp_path) -> None:
+    """``git -C`` discovers upward, so a temp dir inside a repo made every leftover live."""
+    enclosing = _repo_with_commit(tmp_path / "repo")
+    dead = _proposal(enclosing, "dead", days=30)
+
+    item = next(i for i in gc.scan(min_age_days=7, temp_root=enclosing).items if i.path == dead)
+
+    assert item.state == "dead"
+
+
+def test_a_replaced_git_link_is_left_for_a_human_and_git_is_not_run_in_it(
+    tmp_path, monkeypatch
+) -> None:
+    parent = _proposal(tmp_path, "tampered", days=30)
+    (parent / "worktree" / ".git").mkdir()
+    calls: list[list[str]] = []
+    real_run = subprocess.run
+
+    def recording_run(argv, *args, **kwargs):
+        calls.append(list(argv))
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(gc.subprocess, "run", recording_run)
+
+    item = next(i for i in gc.scan(min_age_days=7, temp_root=tmp_path).items if i.path == parent)
+
+    assert item.state == "live" and not item.safe_by_default
+    assert calls == []
+
+
+def test_the_stray_worktree_reclaim_ignores_a_git_dir_in_the_environment(
+    tmp_path, monkeypatch
+) -> None:
+    from cohort.engines import patch_proposal
+    from conftest import _reclaim_stray_proposal_worktree
+
+    repo = _repo_with_commit(tmp_path / "repo")
+    unrelated = _repo_with_commit(tmp_path / "unrelated")
+    worktree = patch_proposal._create_worktree(repo)
+    monkeypatch.setenv("GIT_DIR", str(unrelated / ".git"))
+
+    _reclaim_stray_proposal_worktree(worktree.parent)
+
+    monkeypatch.delenv("GIT_DIR")
+    listed = subprocess.run(
+        ["git", "worktree", "list", "--porcelain"], cwd=repo, check=True, capture_output=True,
+        text=True,
+    ).stdout
+    assert "cohort-proposal-" not in listed

@@ -29,6 +29,7 @@ did not create.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import tempfile
@@ -116,22 +117,51 @@ def _dir_size(path: Path) -> int:
     return total
 
 
+def _git_link_is_gone(worktree: Path) -> bool:
+    """True if ``worktree`` has no ``.git``, or points at a git dir that no longer exists.
+
+    Only looked at once the hardened git has refused the link. Anything else it refuses
+    (a ``.git`` directory, a link, a pointer into the worktree) is not Cohort's work.
+    """
+    dot_git = worktree / ".git"
+    if not os.path.lexists(dot_git):
+        return True
+    if dot_git.is_symlink() or not dot_git.is_file():
+        return False
+    try:
+        pointer = dot_git.read_text(encoding="utf-8", errors="surrogateescape")
+    except OSError:
+        return False
+    if not pointer.startswith("gitdir:"):
+        return False
+    return not (worktree / pointer.removeprefix("gitdir:").strip()).is_dir()
+
+
 def _worktree_state(parent: Path) -> str:
     """Classify a `cohort-proposal-*` directory.
 
     ``empty`` — no worktree inside (a run that failed before checkout, or already reaped).
     ``dead``  — a worktree directory whose git linkage no longer resolves, so nothing can
                 use it and no repo still lists it.
-    ``live``  — git still resolves it; someone may be reviewing the diff.
+    ``live``  — git still resolves it; someone may be reviewing the diff. Also a worktree
+    whose git link was replaced: git is not run there, and it is left for a human.
+
+    An engine had this directory to itself, so git is pinned to the repository the link
+    names rather than left to discover one from the worktree or the environment.
     """
+    from .engines import patch_proposal
+
     worktree = parent / "worktree"
     if not worktree.is_dir():
         return "empty"
     try:
+        argv = patch_proposal.hardened_git_argv(worktree, "rev-parse", "--git-dir")
         proc = subprocess.run(
-            ["git", "-C", str(worktree), "rev-parse", "--git-dir"],
-            capture_output=True, text=True, timeout=_GIT_TIMEOUT,
+            argv, capture_output=True, text=True, timeout=_GIT_TIMEOUT,
+            env=patch_proposal.hardened_git_env(),
         )
+    except patch_proposal.WorktreeGitTamperedError:
+        return "dead" if _git_link_is_gone(worktree) else "live"
     except (OSError, subprocess.SubprocessError):
         return "dead"
     return "live" if proc.returncode == 0 else "dead"
